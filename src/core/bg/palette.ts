@@ -8,6 +8,8 @@ export type CoverPalette = {
   colors: string[]
   /** 最突出的一个颜色，用于单色背景/边框呼应 */
   dominant: string
+  /** cover = 真的从封面色相采到；fallback = 封面无彩色，用明度推导的灰调 */
+  source: 'cover' | 'fallback'
 }
 
 const CACHE = new Map<string, CoverPalette>()
@@ -31,12 +33,29 @@ function toHex(r: number, g: number, b: number): string {
 function hslBoost(r: number, g: number, b: number): string {
   const [h, s, l] = rgbToHsl(r, g, b)
   // 亮度控制在 0.46~0.62，饱和度至少 0.58
-  const nl = Math.max(0.46, Math.min(0.62, 0.36 + l * 0.5))
-  const ns = Math.max(0.58, Math.min(0.9, s * 1.25))
+  const nl = Math.max(0.4, Math.min(0.56, 0.34 + l * 0.42))
+  const ns = Math.max(0.46, Math.min(0.82, s * 1.12))
   // hsl → rgb
   const c = (1 - Math.abs(2 * nl - 1)) * ns
   const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
   const m = nl - c / 2
+  let rr = 0
+  let gg = 0
+  let bb = 0
+  if (h < 60) [rr, gg, bb] = [c, x, 0]
+  else if (h < 120) [rr, gg, bb] = [x, c, 0]
+  else if (h < 180) [rr, gg, bb] = [0, c, x]
+  else if (h < 240) [rr, gg, bb] = [0, x, c]
+  else if (h < 300) [rr, gg, bb] = [x, 0, c]
+  else [rr, gg, bb] = [c, 0, x]
+  return toHex((rr + m) * 255, (gg + m) * 255, (bb + m) * 255)
+}
+
+/** 直接按 hsl 生成 hex（fallback 用，不经过 rgb 取色） */
+function hslBoost2(h: number, s: number, l: number): string {
+  const c = (1 - Math.abs(2 * l - 1)) * s
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+  const m = l - c / 2
   let rr = 0
   let gg = 0
   let bb = 0
@@ -129,8 +148,32 @@ function analyze(img: HTMLImageElement): CoverPalette | null {
         hslBoost(v.r / v.weight, v.g / v.weight, v.b / v.weight),
       )
 
-    if (!ranked.length) return null
-    return { colors: ranked, dominant: ranked[0] }
+    if (!ranked.length) {
+      // 黑白 / 极低饱和封面：采不到色相，但也不能退回与封面无关的固定色。
+      // 用整张图的平均明度推一组低饱和冷调，视觉上仍属于这张封面。
+      let sumR = 0
+      let sumG = 0
+      let sumB = 0
+      let npx = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 180) continue
+        sumR += data[i]
+        sumG += data[i + 1]
+        sumB += data[i + 2]
+        npx++
+      }
+      const lum = npx ? (sumR / npx * 0.299 + sumG / npx * 0.587 + sumB / npx * 0.114) / 255 : 0.4
+      // 亮封面给浅灰蓝，暗封面给深蓝灰
+      // 灰调也要能看见：亮度落在 0.46~0.66，带一点冷蓝，接近电影灰
+      const base = lum > 0.55 ? 0.64 : 0.48
+      const tone = (l2: number, sat = 0.1) => hslBoost2(212, sat, Math.max(0.3, Math.min(0.72, l2)))
+      return {
+        colors: [tone(base, 0.2), tone(base * 0.82, 0.24), tone(base * 1.12, 0.14)],
+        dominant: tone(base, 0.2),
+        source: 'fallback',
+      }
+    }
+    return { colors: ranked, dominant: ranked[0], source: 'cover' }
   } catch {
     // 跨域未授权 / 画布被污染都会走这里
     return null

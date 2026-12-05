@@ -2569,3 +2569,22 @@ input {
     rgba(7, 8, 12, 0.02) 100%
   );
 }
+
+/* 采样色示意：让用户直接核对背景颜色是否来自封面 */
+.cover-swatch {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 2px 2px;
+}
+.cover-swatch__label {
+  font-size: 9.5px;
+  color: var(--ink-ghost);
+  letter-spacing: 0.04em;
+}
+.cover-swatch__dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}

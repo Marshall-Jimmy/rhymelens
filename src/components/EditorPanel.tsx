@@ -221,6 +221,9 @@ export default function EditorPanel({
   const [fastFps, setFastFps] = useState(30)
   const [fastSubtitle, setFastSubtitle] = useState(false)
   const [fastBusy, setFastBusy] = useState(false)
+  // 当前实际使用的封面采样色（用于让用户核对，不是写死的）
+  const [coverColors, setCoverColors] = useState<string[]>([])
+  const [coverFallback, setCoverFallback] = useState(false)
   const [fastProgress, setFastProgress] = useState<{ ratio: number; message: string } | null>(null)
 
   useEffect(() => {
@@ -231,6 +234,27 @@ export default function EditorPanel({
   useEffect(() => {
     fastCapabilities().then(setFastCap)
   }, [])
+
+  // 取色是异步的（要先加载封面），这里延迟读两次：
+  // 一次立即（命中缓存），一次等 700ms（首次采样完成）
+  useEffect(() => {
+    const read = () => {
+      const el = document.querySelector<HTMLElement>('.stage-bg')
+      if (!el) return
+      const colors = ['--cover-1', '--cover-2', '--cover-3']
+        .map((k) => el.style.getPropertyValue(k).trim())
+        .filter(Boolean)
+      setCoverColors(colors)
+      setCoverFallback(el.dataset.colorSource === 'fallback')
+    }
+    read()
+    const t1 = window.setTimeout(read, 300)
+    const t2 = window.setTimeout(read, 900)
+    return () => {
+      window.clearTimeout(t1)
+      window.clearTimeout(t2)
+    }
+  }, [song.id, preset.bg.mode])
 
   useLayoutEffect(() => {
     const place = () => {
@@ -454,8 +478,20 @@ export default function EditorPanel({
                   <Row label="色彩强度">
                     <Slider value={preset.bg.effectIntensity} min={0.4} max={1.4} step={0.05} onChange={(v) => setPath('bg.effectIntensity', v)} />
                   </Row>
+                  <div className="cover-swatch">
+                    <span className="cover-swatch__label">
+                      {coverFallback ? '封面无彩色，已用灰调' : '从封面采到'}
+                    </span>
+                    {coverColors.length ? (
+                      coverColors.map((c, i) => (
+                        <i key={i} className="cover-swatch__dot" style={{ background: c }} title={c} />
+                      ))
+                    ) : (
+                      <span className="cover-swatch__label">采样中…</span>
+                    )}
+                  </div>
                   <div className="set-hint">
-                    颜色从当前歌曲封面采样；没有封面时用下面的配色兜底。
+                    色相取自当前歌曲封面，会按背景需要做少量提亮；没有封面时用下面的配色兜底。
                   </div>
                 </>
               )}

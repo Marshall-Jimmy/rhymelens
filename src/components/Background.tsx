@@ -77,6 +77,7 @@ export default function Background({ cover, songId }: { cover?: string; songId?:
       aria-hidden
       data-mode={bg.mode}
       data-effect={wantsEffect ? 'true' : undefined}
+      data-color-source={pal?.source || undefined}
       style={
         wantsEffect
           ? {
