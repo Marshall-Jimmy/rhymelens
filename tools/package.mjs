@@ -30,6 +30,7 @@ const NO_BUILD = process.argv.includes('--no-build')
 const REPO = process.env.RHYMELENS_REPO || 'Marshall-Jimmy/rhymelens'
 const KEY = process.env.TAURI_SIGNING_PRIVATE_KEY
   || path.join(path.dirname(ROOT), '.rhymelens-keys', 'rhymelens.key')
+const FFMPEG_BIN = path.join(ROOT, 'src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe')
 
 function run(cmd, args, env = {}) {
   console.log(`\n$ ${cmd} ${args.join(' ')}`)
@@ -66,10 +67,32 @@ function prune() {
   console.log(`  kept: ${dirs.slice(0, 3).join(', ')}`)
 }
 
+/** 内置 ffmpeg 不入库（62MB），优先用本地已有的，其次从 PATH 复制 */
+function ensureFfmpeg() {
+  if (fs.existsSync(FFMPEG_BIN)) return
+  fs.mkdirSync(path.dirname(FFMPEG_BIN), { recursive: true })
+  // 常见安装位置
+  const candidates = [
+    'C:/Users/cronu/.workbuddy/binaries/ffmpeg/ffmpeg.exe',
+    'C:/Users/cronu/Desktop/ffmpeg/ffmpeg.exe',
+    'C:/ffmpeg/bin/ffmpeg.exe',
+  ]
+  const found = candidates.find((p) => fs.existsSync(p))
+  if (!found) {
+    console.warn('⚠ 未找到 ffmpeg.exe：快速导出不可用。')
+    console.warn('  请下载 https://www.gyan.dev/ffmpeg/builds/ 的 essentials 版，')
+    console.warn(`  放到 ${FFMPEG_BIN}`)
+    return
+  }
+  fs.copyFileSync(found, FFMPEG_BIN)
+  console.log(`  已从 ${found} 复制内置 ffmpeg`)
+}
+
 if (!NO_BUILD) {
   if (!fs.existsSync(KEY)) {
     throw new Error(`找不到更新签名私钥：${KEY}\n请设置 TAURI_SIGNING_PRIVATE_KEY 或恢复该文件。`)
   }
+  ensureFfmpeg()
   run('npm', ['run', 'build'])
   run('npx', ['tauri', 'build'], { TAURI_SIGNING_PRIVATE_KEY: KEY })
 }

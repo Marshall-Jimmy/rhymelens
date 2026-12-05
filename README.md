@@ -90,6 +90,10 @@ npm test           # 44 个单元测试
 
 ffmpeg 已随安装包内置（`src-tauri/binaries/`），用户机器无需另外安装；本机若支持 NVENC，可在编码里选硬件加速。
 
+> 从源码打包时，ffmpeg 二进制（约 62MB）不入库，`npm run package` 会自动从本机常见位置复制；
+> 也可以手动下载 [gyan.dev 的 essentials 版](https://www.gyan.dev/ffmpeg/builds/)，
+> 放到 `src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe`。
+
 ## 实现要点
 
 - **押韵引擎**（`src/core/rhyme/`）：中文用 `pinyin-pro` 整句取音（多音字靠上下文），拆声母 / 韵腹 / 韵尾，映射十三辙；英文用 CMU 发音词典（9433 词）取末元音 + 尾辅音。枚举每行 1~6 音节窗口，按「位置 → 音节数 → 正/斜」贪心配对，识别连押、隔句、跳押、句中押、重复句、变调、换韵、押韵行与韵式。双声 / 叠韵 / 顶真等诗词格律术语明确不计入说唱押韵。
