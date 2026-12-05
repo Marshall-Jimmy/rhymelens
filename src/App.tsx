@@ -4,7 +4,7 @@ import { installUiMotion } from './anim/uiMotion'
 import { usePlayer } from './state/player'
 import { SONGS } from './data'
 import { useLibrary } from './state/library'
-import { wave } from './state/wave'
+import { wave, seekTo } from './state/wave'
 import type { SchemeAnalysis } from './core/rhyme/scheme'
 import Background from './components/Background'
 import TopBar from './components/TopBar'
@@ -51,8 +51,8 @@ export default function App() {
   useEffect(() => {
     setScheme(null)
     let alive = true
-    import('./core/rhyme/scheme').then(async ({ analyzeScheme }) => {
-      const res = await analyzeScheme(song)
+    import('./core/rhyme/scheme').then(async ({ analyzeSchemeCached }) => {
+      const res = await analyzeSchemeCached(song)
       if (alive) setScheme(res)
     })
     return () => {
@@ -113,12 +113,22 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [setPanelOpen])
 
-  // 空格播放/暂停，←/→ 跳转，Shift+←/→ 对齐
+  // 空格播放/暂停，←/→ 跳转，Shift+←/→ 对齐，
+  // J/K/L 播放控制，[ / ] 逐帧步进，M 静音
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
-      if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) return
+      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
+      if (target?.isContentEditable) return
       const st = usePlayer.getState()
+      const dur = st.duration || song.duration || 0
+      const seek = (t: number) => {
+        if (dur <= 0) return
+        // 波形未就绪（音频还在加载）时直接改 store，和点歌词的行为保持一致
+        if (!seekTo(Math.min(1, Math.max(0, t / dur)))) {
+          usePlayer.setState({ time: Math.max(0, Math.min(dur, t)) })
+        }
+      }
 
       if (e.code === 'Space') {
         e.preventDefault()
@@ -130,8 +140,41 @@ export default function App() {
         if (e.shiftKey) {
           st.setOffset(st.offset + dir * 0.5)
         } else {
-          const dur = st.duration || song.duration
-          if (dur > 0) wave.instance?.seekTo(Math.min(1, Math.max(0, (st.time + dir * 5) / dur)))
+          seek(st.time + dir * 5)
+        }
+        e.preventDefault()
+        return
+      }
+
+      // J/K/L：后退 / 暂停 / 前进（视频编辑器通用习惯）
+      const k = e.key.toLowerCase()
+      if (k === 'j' || k === 'l') {
+        const step = k === 'j' ? -5 : 5
+        seek(st.time + step)
+        e.preventDefault()
+        return
+      }
+      if (k === 'k') {
+        wave.instance?.playPause().catch(() => {})
+        e.preventDefault()
+        return
+      }
+
+      // [ / ]：逐帧步进（用导出帧率，默认 30）
+      if (e.key === '[' || e.key === ']') {
+        const fps = 30
+        const dir = e.key === '[' ? -1 : 1
+        seek(st.time + dir / fps)
+        e.preventDefault()
+        return
+      }
+
+      // M：静音切换
+      if (k === 'm') {
+        const w = wave.instance as unknown as { setVolume?: (v: number) => void; getVolume?: () => number } | null
+        if (w?.setVolume) {
+          const cur = typeof w.getVolume === 'function' ? w.getVolume() : 1
+          w.setVolume(cur > 0 ? 0 : 1)
         }
         e.preventDefault()
       }

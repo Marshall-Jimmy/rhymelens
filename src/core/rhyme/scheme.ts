@@ -678,3 +678,62 @@ export async function analyzeScheme(song: Song): Promise<SchemeAnalysis> {
 
   return { marks, tags, links, scheme, patterns, stats }
 }
+
+/* ------------------------------------------------------------------
+ * 结果缓存：来回切歌时不必重复分析（1523 首歌单场景下收益明显）
+ * 用 songId + 歌词指纹做键，存 sessionStorage，会话结束自动清空。
+ * ------------------------------------------------------------------ */
+
+const CACHE_PREFIX = 'rhymelens.scheme.v1:'
+const CACHE_INDEX = 'rhymelens.scheme.v1:__keys'
+const CACHE_LIMIT = 80
+
+function lyricsFingerprint(song: Song): string {
+  let h = 2166136261
+  for (const line of song.lines) {
+    for (const ch of line.text) {
+      h ^= ch.charCodeAt(0)
+      h = Math.imul(h, 16777619)
+    }
+    h ^= 0x9e3779b9
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0).toString(36)
+}
+
+function touchCacheKey(key: string): void {
+  try {
+    const keys: string[] = JSON.parse(sessionStorage.getItem(CACHE_INDEX) || '[]')
+    const next = keys.filter((k) => k !== key)
+    next.push(key)
+    while (next.length > CACHE_LIMIT) {
+      sessionStorage.removeItem(next.shift()!)
+    }
+    sessionStorage.setItem(CACHE_INDEX, JSON.stringify(next))
+  } catch {
+    /* 缓存只是优化，失败不影响功能 */
+  }
+}
+
+/** 带缓存的版本；命中直接返回上次的分析结果 */
+export async function analyzeSchemeCached(song: Song): Promise<SchemeAnalysis> {
+  const key = `${CACHE_PREFIX}${song.id}:${lyricsFingerprint(song)}`
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (raw) {
+      touchCacheKey(key)
+      return JSON.parse(raw) as SchemeAnalysis
+    }
+  } catch {
+    /* 解析失败就当没缓存 */
+  }
+
+  const result = await analyzeScheme(song)
+  try {
+    sessionStorage.setItem(key, JSON.stringify(result))
+    touchCacheKey(key)
+  } catch {
+    /* 容量不足时放弃缓存 */
+  }
+  return result
+}
