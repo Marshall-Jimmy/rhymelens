@@ -5,7 +5,9 @@ import { isCreditLine, isPlaceholderLine } from '../core/import/lrc'
 
 const KEY = 'rhymelens.imported.v2'
 const LEGACY = 'rhymelens.imported.v1'
-const MAX_IMPORTED = 120
+// localStorage 上限约 5M 字符；单首约 2~4KB，500 首约 1.5MB，留足余量。
+// 超过这个数会先截断再尝试写入（见 writeOut），不会把整库弄坏。
+const MAX_IMPORTED = 500
 
 const builtinIds = new Set(SONGS.map((s) => s.id))
 
