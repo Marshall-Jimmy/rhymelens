@@ -7,6 +7,7 @@ import { fmtTime } from '../core/format'
 import type { SchemeAnalysis } from '../core/rhyme/scheme'
 import RhymeStats from './RhymeStats'
 import SpectrumWave from './SpectrumWave'
+import BeatGrid from './BeatGrid'
 import SongMenu from './SongMenu'
 
 /** 每帧最多推一次，够歌词跟随用，也不会把 React 拖到 60fps */
@@ -89,6 +90,8 @@ export default function Transport({
 }) {
   const boxRef = useRef<HTMLDivElement>(null)
   const nowRef = useRef<HTMLDivElement>(null)
+  // 节拍网格按「真实时长」定位；音频没就绪时退回曲目元数据
+  const dur = usePlayer((s) => s.duration) || song.duration
   const [menu, setMenu] = useState(false)
   const closeMenu = useCallback(() => setMenu(false), [])
   const playing = usePlayer((s) => s.playing)
@@ -236,6 +239,7 @@ export default function Transport({
 
       <div className="wave">
         <div className="wave__canvas" ref={boxRef} />
+        <BeatGrid songId={song.id} duration={dur} />
         <SpectrumWave />
         {audioState === 'loading' && <div className="wave__mask">正在载入音频…</div>}
         {audioState === 'error' && <div className="wave__mask wave__mask--err">{audioError}</div>}

@@ -1,5 +1,11 @@
 import type { Mark, Song } from '../lyrics/types'
 import type { Preset } from '../preset/types'
+import { paletteFromImage, veilRgb, hexRgb } from '../bg/palette'
+import { ART_ZOOM, coverToScreen } from '../bg/geom'
+import { cameraAt } from '../bg/camera'
+import { buildStars, drawStars } from '../bg/starRiver'
+import { energyFor, beatAt } from '../audio/energy'
+import { wave } from '../../state/wave'
 
 export type RenderOpts = {
   song: Song
@@ -41,8 +47,7 @@ function withAlpha(color: string, alpha: number): string {
 }
 
 /** 由字符串派生一组稳定随机色，保证「随机」模式在预览和导出时一致 */
-function paletteFor(seed: string): string[] {
-  let h = 2166136261
+function paletteFor(seed: string): string[] {  let h = 2166136261
   for (const ch of seed) {
     h ^= ch.charCodeAt(0)
     h = Math.imul(h, 16777619)
@@ -81,6 +86,207 @@ function currentIndex(times: number[], t: number): number {
   return t < times[0] ? 0 : hit
 }
 
+/**
+ * 封面柔光背景贴图（缓存）。
+ *
+ * 视觉规则必须和屏幕上的 Background.tsx 一致：
+ *   结构层（轻度柔化的封面）+ 显影层（更清晰的 soft-light 原图）+ 高光位置的光晕 + 主色压暗遮罩。
+ * 差别只在于这里是 canvas 实现，而且只算一次。
+ */
+const SPRITE_CACHE = new Map<string, HTMLCanvasElement>()
+
+/** 取色只做一次：sprite 和星河流都要用，避免逐帧重算 32×32 采样 */
+const PAL_CACHE = new Map<string, ReturnType<typeof paletteFromImage>>()
+
+function coverPal(coverImg: HTMLImageElement) {
+  const k = coverImg.currentSrc || coverImg.src || 'cover'
+  if (!PAL_CACHE.has(k)) PAL_CACHE.set(k, paletteFromImage(coverImg))
+  return PAL_CACHE.get(k) ?? null
+}
+
+/** 星河流的粒子表：确定性生成，导出和预览一致 */
+let STAR_CACHE: ReturnType<typeof buildStars> | null = null
+function starCache() {
+  if (!STAR_CACHE) STAR_CACHE = buildStars(220, 7)
+  return STAR_CACHE
+}
+
+function coverSprite(p: Preset, coverImg: HTMLImageElement, W: number, H: number) {
+  const src = coverImg.currentSrc || coverImg.src || 'cover'
+  const key = [
+    src,
+    W,
+    H,
+    p.bg.blur,
+    p.bg.dim,
+    p.bg.reveal,
+    p.bg.glow ? 1 : 0,
+    p.bg.colors.join(','),
+  ].join('|')
+  const hit = SPRITE_CACHE.get(key)
+  if (hit) return hit
+
+  const pal = coverPal(coverImg)
+  const dominant = pal?.dominant || p.bg.colors[0] || '#4a6cff'
+  const veil = veilRgb(dominant)
+
+  const cv = document.createElement('canvas')
+  cv.width = W
+  cv.height = H
+  const c = cv.getContext('2d')
+  if (!c) return null
+
+  c.fillStyle = '#07080c'
+  c.fillRect(0, 0, W, H)
+
+  // 封面按 cover 铺满后再放大 ART_ZOOM 倍，和 CSS 的 inset 算法一致
+  const iw = coverImg.naturalWidth || coverImg.width || 1
+  const ih = coverImg.naturalHeight || coverImg.height || 1
+  const side = Math.max(W, H) * ART_ZOOM
+  const s = side / Math.max(iw, ih)
+  const dw = iw * s
+  const dh = ih * s
+  const dx = (W - dw) / 2
+  const dy = (H - dh) / 2
+
+  // 结构层：轻度柔化，保住构图
+  c.save()
+  c.filter = `blur(${Math.max(0, p.bg.blur)}px) saturate(0.98) brightness(0.74) contrast(1.02)`
+  c.globalAlpha = 0.94
+  c.drawImage(coverImg, dx, dy, dw, dh)
+  c.restore()
+
+  // 显影层：更小模糊的原图，soft-light 叠上去做一次 unsharp
+  if (p.bg.reveal > 0.01) {
+    c.save()
+    c.globalCompositeOperation = 'soft-light'
+    c.globalAlpha = Math.min(1, p.bg.reveal)
+    c.filter = 'blur(9px) saturate(1.1) contrast(1.08)'
+    c.drawImage(coverImg, dx, dy, dw, dh)
+    c.restore()
+  }
+
+  // 光晕：钉在封面的高光位置
+  if (p.bg.glow) {
+    const [gx, gy] = pal?.bright
+      ? coverToScreen(pal.bright.x, pal.bright.y, W, H)
+      : [0.22, 0.14]
+    const g1 = c.createRadialGradient(W * gx, H * gy, 0, W * gx, H * gy, W * 0.46)
+    g1.addColorStop(0, withAlpha(pal?.bright?.color || dominant, 0.2))
+    g1.addColorStop(1, 'rgba(0,0,0,0)')
+    c.fillStyle = g1
+    c.fillRect(0, 0, W, H)
+
+    const g2 = c.createRadialGradient(
+      W * (1 - gx), H * (1 - gy), 0, W * (1 - gx), H * (1 - gy), W * 0.5,
+    )
+    g2.addColorStop(0, withAlpha(dominant, 0.12))
+    g2.addColorStop(1, 'rgba(0,0,0,0)')
+    c.fillStyle = g2
+    c.fillRect(0, 0, W, H)
+  }
+
+  // 遮罩：用主色压暗后的近黑，和背景同一色系
+  const veilGrad = c.createLinearGradient(0, 0, 0, H)
+  veilGrad.addColorStop(0, `rgba(${veil},0.44)`)
+  veilGrad.addColorStop(0.3, `rgba(${veil},0.16)`)
+  veilGrad.addColorStop(0.78, `rgba(${veil},0.5)`)
+  veilGrad.addColorStop(1, `rgba(${veil},0.92)`)
+  c.fillStyle = veilGrad
+  c.fillRect(0, 0, W, H)
+
+  const vig = c.createRadialGradient(W * 0.5, H * 0.4, Math.min(W, H) * 0.2, W * 0.5, H * 0.4, Math.min(W, H) * 0.78)
+  vig.addColorStop(0, `rgba(${veil},0)`)
+  vig.addColorStop(1, `rgba(${veil},0.4)`)
+  c.fillStyle = vig
+  c.fillRect(0, 0, W, H)
+
+  // 只留最近三张，避免大画布常驻
+  if (SPRITE_CACHE.size >= 3) {
+    const first = SPRITE_CACHE.keys().next().value
+    if (first) SPRITE_CACHE.delete(first)
+  }
+  SPRITE_CACHE.set(key, cv)
+  return cv
+}
+
+
+/** 舞台里那张倾斜封面背板（导出用，和 .stage-plate 对齐） */
+function drawPlate(
+  ctx: CanvasRenderingContext2D,
+  coverImg: HTMLImageElement,
+  W: number,
+  H: number,
+  amount: number,
+) {
+  const side = Math.min(H * 0.64, W * 0.4)
+  const cx = W * 0.52
+  const cy = H * 0.46
+  ctx.save()
+  ctx.globalAlpha = amount * 0.3
+  ctx.translate(cx, cy)
+  ctx.rotate((-6 * Math.PI) / 180)
+  ctx.filter = 'blur(2.5px) saturate(1.1) brightness(0.88)'
+  const r = side * 0.05
+  ctx.beginPath()
+  ctx.roundRect(-side / 2, -side / 2, side, side, r)
+  ctx.clip()
+  ctx.drawImage(coverImg, -side / 2, -side / 2, side, side)
+  ctx.restore()
+
+  // 一道淡边，压住封面的硬角
+  ctx.save()
+  ctx.globalAlpha = amount * 0.16
+  ctx.translate(cx, cy)
+  ctx.rotate((-6 * Math.PI) / 180)
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)'
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  ctx.roundRect(-side / 2, -side / 2, side, side, r)
+  ctx.stroke()
+  ctx.restore()
+}
+
+/** 涟漪：把最近 1.5s 内的拍点画成扩散的光环 */
+function drawRipples(
+  ctx: CanvasRenderingContext2D,
+  map: ReturnType<typeof energyFor>,
+  t: number,
+  W: number,
+  H: number,
+  colors: string[],
+  amount: number,
+) {
+  if (!map) return
+  const LIFE = 1.5
+  const min = Math.min(W, H)
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+  for (let i = 0; i < map.beats.length; i++) {
+    const bt = map.beats[i]
+    if (bt > t) break
+    const age = t - bt
+    if (age > LIFE) continue
+    const p = age / LIFE
+    const rad = min * (0.05 + p * 0.5)
+    const alpha = (1 - p) * (1 - p) * 0.42 * amount
+    if (alpha < 0.01) continue
+    const color = colors[(i + 1) % Math.max(1, colors.length)] || '#ffffff'
+    const [cr, cg, cb] = hexRgb(color).split(',').map(Number)
+    const cx = W * 0.5
+    const cy = H * 0.42
+    const g = ctx.createRadialGradient(cx, cy, rad * 0.62, cx, cy, rad)
+    g.addColorStop(0, `rgba(${cr},${cg},${cb},0)`)
+    g.addColorStop(0.85, `rgba(${cr},${cg},${cb},${alpha})`)
+    g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`)
+    ctx.fillStyle = g
+    ctx.beginPath()
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.restore()
+}
+
 /** 画一帧到 canvas —— 与屏幕上的歌词舞台保持同样的视觉规则 */
 export function drawFrame(
   ctx: CanvasRenderingContext2D,
@@ -89,8 +295,9 @@ export function drawFrame(
   coverImg: HTMLImageElement | null,
 ) {
   const { song, preset, marks, tags, offset } = opts
-  const W = preset.stage.width
-  const H = preset.stage.height
+  // 尺寸兜底：0 宽画布会让 drawImage 直接抛 InvalidStateError
+  const W = Math.max(1, Math.round(Number(preset.stage.width) || 0))
+  const H = Math.max(1, Math.round(Number(preset.stage.height) || 0))
   const p = preset
 
   ctx.save()
@@ -119,22 +326,52 @@ export function drawFrame(
     // 渐变背景也需要压暗，否则歌词看不清
     ctx.fillStyle = `rgba(6,6,10,${clamp(p.bg.dim, 0, 1)})`
     ctx.fillRect(0, 0, W, H)
+  } else if (p.bg.mode === 'video') {
+    // 视频背景：导出时取「当前那一帧」当静帧（逐帧 seek 视频会让导出慢一个量级），
+    // 面板里已经写明了这个限制。
+    ctx.fillStyle = '#07080c'
+    ctx.fillRect(0, 0, W, H)
+    const vid = document.querySelector<HTMLVideoElement>('.stage-bg__art--video video')
+    if (vid && vid.videoWidth > 0) {
+      const cam = cameraAt(time, energyFor(song.id, wave.instance?.getDecodedData?.()), p.bg.camera, W)
+      const s0 = Math.max(W / vid.videoWidth, H / vid.videoHeight) * ART_ZOOM
+      const dw = vid.videoWidth * s0
+      const dh = vid.videoHeight * s0
+      ctx.save()
+      ctx.translate(W / 2 + cam.x, H / 2 + cam.y)
+      ctx.rotate((cam.rot * Math.PI) / 180)
+      ctx.scale(cam.scale, cam.scale)
+      ctx.globalAlpha = 0.92
+      ctx.drawImage(vid, -dw / 2, -dh / 2, dw, dh)
+      ctx.restore()
+    }
+    // 视频同样要压一层遮罩，否则歌词在亮画面上读不出来
+    const vr = veilRgb(coverImg ? coverPal(coverImg)?.dominant || '#4a6cff' : '#4a6cff')
+    const vg = ctx.createLinearGradient(0, 0, 0, H)
+    vg.addColorStop(0, `rgba(${vr},0.44)`)
+    vg.addColorStop(0.3, `rgba(${vr},0.16)`)
+    vg.addColorStop(0.78, `rgba(${vr},0.5)`)
+    vg.addColorStop(1, `rgba(${vr},0.92)`)
+    ctx.fillStyle = vg
+    ctx.fillRect(0, 0, W, H)
   } else {
-    // cover：封面放大模糊
-    ctx.fillStyle = '#08080d'
+    // cover：封面柔光 —— 结构层 + 显影层 + 光晕 + 遮罩，全部预渲染成一张贴图。
+    // 以前每帧都要跑一次 92px 的 canvas blur，是导出慢的主要原因；
+    // 静态背景没必要逐帧重算。
+    ctx.fillStyle = '#07080c'
     ctx.fillRect(0, 0, W, H)
     if (coverImg) {
-      ctx.save()
-      ctx.filter = `blur(${p.bg.blur}px) saturate(160%) brightness(0.62)`
-      ctx.globalAlpha = 0.72
-      const scale = 1.52
-      const iw = coverImg.naturalWidth || coverImg.width
-      const ih = coverImg.naturalHeight || coverImg.height
-      const s = Math.max(W / iw, H / ih) * scale
-      const dw = iw * s
-      const dh = ih * s
-      ctx.drawImage(coverImg, (W - dw) / 2, (H - dh) / 2, dw, dh)
-      ctx.restore()
+      const sprite = coverSprite(p, coverImg, W, H)
+      if (sprite) {
+        // 电影镜头：和屏幕上的 cameraAt 同一套参数，按时间算出来，逐帧确定
+        const cam = cameraAt(time, energyFor(song.id, wave.instance?.getDecodedData?.()), p.bg.camera, W)
+        ctx.save()
+        ctx.translate(W / 2 + cam.x, H / 2 + cam.y)
+        ctx.rotate((cam.rot * Math.PI) / 180)
+        ctx.scale(cam.scale, cam.scale)
+        ctx.drawImage(sprite, -W / 2, -H / 2)
+        ctx.restore()
+      }
     } else {
       const g = ctx.createLinearGradient(0, 0, W, H)
       g.addColorStop(0, 'rgba(255,77,94,0.22)')
@@ -142,19 +379,41 @@ export function drawFrame(
       ctx.fillStyle = g
       ctx.fillRect(0, 0, W, H)
     }
-    if (p.bg.glow) {
-      const g2 = ctx.createRadialGradient(W * 0.18, H * 0.12, 0, W * 0.18, H * 0.12, W * 0.5)
-      g2.addColorStop(0, 'rgba(255,77,94,0.16)')
-      g2.addColorStop(1, 'rgba(0,0,0,0)')
-      ctx.fillStyle = g2
-      ctx.fillRect(0, 0, W, H)
-    }
-    const veil = ctx.createLinearGradient(0, 0, 0, H)
-    veil.addColorStop(0, `rgba(6,6,10,${p.bg.dim * 0.48})`)
-    veil.addColorStop(0.64, `rgba(6,6,10,${p.bg.dim})`)
-    veil.addColorStop(1, '#06060a')
-    ctx.fillStyle = veil
+  }
+
+  const pal = coverImg ? coverPal(coverImg) : null
+
+  // 星河流：和屏幕上同一个绘制函数；遮罩已经压在贴图里，
+  // 这里乘 0.75 近似「被遮罩压掉的亮度」，保证成片和预览观感接近
+  if (p.bg.particles > 0.01 && p.bg.mode !== 'black' && p.bg.mode !== 'solid') {
+    const cols = [
+      pal?.colors[1] || p.bg.colors[1] || p.bg.colors[0],
+      pal?.colors[2] || p.bg.colors[2] || p.bg.colors[0],
+    ].filter(Boolean) as string[]
+    drawStars(ctx, starCache(), time, W, H, cols, p.bg.particles * 0.75)
+  }
+
+  // 封面背板：舞台里那张倾斜的大封套，导出里也要有
+  if (p.bg.backplate > 0.01 && coverImg) {
+    drawPlate(ctx, coverImg, W, H, p.bg.backplate)
+  }
+
+  // 涟漪 + 节拍闪光：都由拍点算出来，所以逐帧可复现
+  const energy = energyFor(song.id, wave.instance?.getDecodedData?.())
+  const beat = beatAt(energy, time)
+  if (p.bg.ripple > 0.01 && energy) {
+    drawRipples(ctx, energy, time, W, H, pal?.colors || p.bg.colors, p.bg.ripple)
+  }
+  if (p.bg.beat > 0.01 && beat.impulse > 0) {
+    ctx.save()
+    ctx.globalCompositeOperation = 'screen'
+    const g = ctx.createRadialGradient(W / 2, H * 0.38, 0, W / 2, H * 0.38, Math.max(W, H) * 0.55)
+    const a = p.bg.beat * beat.impulse * 0.13
+    g.addColorStop(0, `rgba(255,255,255,${a})`)
+    g.addColorStop(1, 'rgba(255,255,255,0)')
+    ctx.fillStyle = g
     ctx.fillRect(0, 0, W, H)
+    ctx.restore()
   }
 
   if (p.bg.grain) {

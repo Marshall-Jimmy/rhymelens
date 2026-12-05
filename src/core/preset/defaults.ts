@@ -24,13 +24,21 @@ export function defaultPreset(): Preset {
     name: '默认 · 液态玻璃',
     bg: {
       mode: 'cover',
-      blur: 92,
+      // 34px 是个刻意的取值：再大就只能看到糊成一片的颜色，看不出这是哪张封面；
+      // 再小就把画面细节推到歌词后面抢注意力。
+      blur: 34,
       dim: 0.72,
       color: '#08080d',
       colors: ['#ff4d5e', '#4aa6ff', '#a98bff'],
       grain: true,
       glow: true,
       showCover: true,
+      reveal: 0.42,
+      camera: 0.7,
+      particles: 0.55,
+      beat: 0.45,
+      ripple: 0.5,
+      backplate: 0.35,
       effectSpeed: 1,
       effectIntensity: 0.9,
     },
@@ -53,6 +61,7 @@ export function defaultPreset(): Preset {
       showTag: true,
       showWatermark: true,
       dimOpacity: 1,
+      lit: true,
     },
     rhyme: {
       palette,
@@ -90,12 +99,21 @@ export function builtinPresets(): Preset[] {
       p.bg.grain = false
       p.bg.glow = false
       p.bg.showCover = false
+      p.bg.camera = 0
+      p.bg.particles = 0
+      p.bg.beat = 0
+      p.bg.ripple = 0
+      p.bg.backplate = 0
       p.lyric.activeGlow = 24
       p.rhyme.glow = 22
     }),
     withColor('赛博 · 霓虹', ['#ff2d95', '#00e5ff', '#7c3aed'], (p) => {
       p.bg.mode = 'gradient'
       p.bg.blur = 110
+      p.bg.camera = 0.55
+      p.bg.particles = 0.8
+      p.bg.beat = 0.7
+      p.bg.ripple = 0.7
       p.lyric.style = 'neon'
       p.lyric.nowColor = '#e9fbff'
       p.rhyme.glow = 26

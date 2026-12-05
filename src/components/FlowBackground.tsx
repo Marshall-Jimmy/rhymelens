@@ -4,6 +4,9 @@
  * 做法：在一个低分辨率 canvas（约 1/4 窗口）上画多个径向渐变色斑，
  * 缓慢漂移 + 呼吸，再用 CSS 模糊放大到全屏。GPU 只需要模糊一张小图，
  * 比全分辨率实时滤镜便宜一个量级，也不会和歌词舞台抢帧。
+ *
+ * canvas 是**透明底**的：下面压着封面结构层，色光叠在它上面，
+ * 所以「流体」看起来是从封面里透出来的光，而不是另一套配色。
  */
 import { useEffect, useRef } from 'react'
 
@@ -91,7 +94,7 @@ export default function FlowBackground({
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
-    const ctx = canvas.getContext('2d', { alpha: false })
+    const ctx = canvas.getContext('2d')
     if (!ctx) return
 
     const blobs = buildBlobs(colors, mode)
@@ -114,10 +117,9 @@ export default function FlowBackground({
       const { speed: sp, intensity: it, mode: md } = params.current
       const min = Math.min(w, h)
 
-      // 底色：深色打底，避免色斑之间露白
+      // 透明底：让下面的封面结构层透上来
       ctx.globalCompositeOperation = 'source-over'
-      ctx.fillStyle = '#07080d'
-      ctx.fillRect(0, 0, w, h)
+      ctx.clearRect(0, 0, w, h)
 
       // 色斑叠加：
       // flow 用 lighter（加色混合）产生"液体搅动"的融合感；
@@ -131,7 +133,7 @@ export default function FlowBackground({
         const y = (b.by + Math.cos(t * 0.34 + b.py) * b.ay) * h
         const r = b.r * min * (1 + Math.sin(t * 0.55 + b.px) * b.breathe) * (md === 'aurora' ? 1.25 : 1)
 
-        const alpha = (md === 'flow' ? 0.62 : 0.4) * it * b.weight
+        const alpha = (md === 'flow' ? 0.84 : 0.5) * it * b.weight
         const grad = ctx.createRadialGradient(x, y, 0, x, y, Math.max(1, r))
         grad.addColorStop(0, rgba(b.color, alpha))
         grad.addColorStop(0.55, rgba(b.color, alpha * 0.42))

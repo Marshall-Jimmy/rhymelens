@@ -11,9 +11,12 @@ import {
   presetToJson,
 } from '../core/preset/codec'
 import { composeMarks } from '../core/export/compose'
+import { coverPalette, coverSource } from '../core/bg/palette'
+import { useBgVideo } from '../state/bgvideo'
 import {
   canExport,
   downloadBlob,
+  drawFrame,
   exportVideo,
   renderStill,
   type ExportProgress,
@@ -206,6 +209,9 @@ export default function EditorPanel({
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
 
   const marks = useMemo(() => composeMarks(song, scheme), [song, scheme])
+  // 会用封面做底的模式：这三种才显示柔化 / 显影 / 采样色块
+  const wantsEffectBg = preset.bg.mode === 'flow' || preset.bg.mode === 'aurora'
+  const usesCover = preset.bg.mode === 'cover' || wantsEffectBg
   const duration = usePlayer((s) => s.duration) || song.duration
   const [clipStart, setClipStart] = useState(0)
   const [clipEnd, setClipEnd] = useState(0)
@@ -224,6 +230,8 @@ export default function EditorPanel({
   // 当前实际使用的封面采样色（用于让用户核对，不是写死的）
   const [coverColors, setCoverColors] = useState<string[]>([])
   const [coverFallback, setCoverFallback] = useState(false)
+  const vidRef = useRef<HTMLInputElement>(null)
+  const bgVideoName = useBgVideo((s) => s.name)
   const [fastProgress, setFastProgress] = useState<{ ratio: number; message: string } | null>(null)
 
   useEffect(() => {
@@ -235,26 +243,25 @@ export default function EditorPanel({
     fastCapabilities().then(setFastCap)
   }, [])
 
-  // 取色是异步的（要先加载封面），这里延迟读两次：
-  // 一次立即（命中缓存），一次等 700ms（首次采样完成）
+  // 采样色直接问取色模块（和背景用的是同一份缓存），
+  // 面板里连封面缩略图一起显示，用户能当场核对「这几个色是不是从这张图来的」
   useEffect(() => {
-    const read = () => {
-      const el = document.querySelector<HTMLElement>('.stage-bg')
-      if (!el) return
-      const colors = ['--cover-1', '--cover-2', '--cover-3']
-        .map((k) => el.style.getPropertyValue(k).trim())
-        .filter(Boolean)
-      setCoverColors(colors)
-      setCoverFallback(el.dataset.colorSource === 'fallback')
+    let alive = true
+    const src = coverSource(song.cover)
+    if (!src) {
+      setCoverColors([])
+      setCoverFallback(false)
+      return
     }
-    read()
-    const t1 = window.setTimeout(read, 300)
-    const t2 = window.setTimeout(read, 900)
+    coverPalette(src).then((p) => {
+      if (!alive || !p) return
+      setCoverColors(p.colors.slice(0, 3))
+      setCoverFallback(p.source === 'fallback')
+    })
     return () => {
-      window.clearTimeout(t1)
-      window.clearTimeout(t2)
+      alive = false
     }
-  }, [song.id, preset.bg.mode])
+  }, [song.id, song.cover, preset.bg.mode])
 
   useLayoutEffect(() => {
     const place = () => {
@@ -325,6 +332,60 @@ export default function EditorPanel({
       abortRef.current = null
     }
   }
+
+  // U4：导出预览。用导出真实走的 drawFrame 画一帧，
+  // 用户调背景 / 换画布尺寸 / 改裁剪点时能当场看到成片。
+  const previewRef = useRef<HTMLCanvasElement>(null)
+  const [previewCover, setPreviewCover] = useState<HTMLImageElement | null>(null)
+  // 取裁剪段开头往后 0.8 秒：稳定（不受播放位置抖动影响），又能看到第一句歌词
+  const previewAt = Math.min(Math.max(0, clipStart + 0.8), Math.max(0, duration - 0.1))
+
+  useEffect(() => {
+    let alive = true
+    if (!song.cover) {
+      setPreviewCover(null)
+      return
+    }
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => alive && setPreviewCover(img)
+    img.onerror = () => alive && setPreviewCover(null)
+    img.src = song.cover
+    return () => {
+      alive = false
+    }
+  }, [song.cover])
+
+  useEffect(() => {
+    if (tab !== 'export') return
+    const cv = previewRef.current
+    if (!cv) return
+    const ctx = cv.getContext('2d', { alpha: false })
+    if (!ctx) return
+    // 合并同一帧内的多次改动，避免滑杆拖动时连续重绘
+    const raf = requestAnimationFrame(() => {
+      try {
+        drawFrame(
+          ctx,
+          {
+            song,
+            preset,
+            marks,
+            tags: song.lines.map((_, i) => {
+              const tag = scheme?.tags[i]
+              return tag ? `${tag.mod ? tag.mod + ' ' : ''}${tag.label}` : null
+            }),
+            offset: usePlayer.getState().offset,
+          },
+          previewAt,
+          previewCover,
+        )
+      } catch {
+        /* 预览失败不影响导出本身 */
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [tab, preset, song, marks, scheme, previewAt, previewCover])
 
   const doStill = async () => {
     if (stillBusy) return
@@ -461,7 +522,8 @@ export default function EditorPanel({
             <Group title="背景">
               <Row label="类型">
                 <select className="set-select" value={preset.bg.mode} onChange={(e) => setPath('bg.mode', e.target.value)}>
-                  <option value="cover">歌曲封面</option>
+                  <option value="cover">封面柔光（用这张封面）</option>
+                  <option value="video">视频 / 壁纸</option>
                   <option value="flow">流体（封面取色）</option>
                   <option value="aurora">极光（封面取色）</option>
                   <option value="black">纯黑</option>
@@ -470,7 +532,59 @@ export default function EditorPanel({
                   <option value="random">随机取色</option>
                 </select>
               </Row>
-              {(preset.bg.mode === 'flow' || preset.bg.mode === 'aurora') && (
+              {preset.bg.mode === 'video' && (
+                <>
+                  <Row label="视频">
+                    <button className="set-mini" onClick={() => vidRef.current?.click()}>
+                      {bgVideoName ? '换一个' : '选择文件'}
+                    </button>
+                  </Row>
+                  <input
+                    ref={vidRef}
+                    type="file"
+                    accept="video/*"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) useBgVideo.getState().set(URL.createObjectURL(f), f.name)
+                    }}
+                  />
+                  <div className="set-hint">
+                    {bgVideoName
+                      ? `当前：${bgVideoName}。视频不进预设（预设要能分享），换电脑需要重选。`
+                      : '选一段循环视频当背景（mp4/webm）。视频不入预设，只是在当前会话里用。'}
+                  </div>
+                </>
+              )}
+              {usesCover && (
+                <div className="cover-swatch">
+                  {song.cover && <img className="cover-swatch__art" src={song.cover} alt="" />}
+                  <span className="cover-swatch__label">
+                    {coverFallback ? '无彩色 · 用灰调' : '这张封面采到'}
+                  </span>
+                  {coverColors.length ? (
+                    coverColors.map((c, i) => (
+                      <i key={i} className="cover-swatch__dot" style={{ background: c }} title={c} />
+                    ))
+                  ) : (
+                    <span className="cover-swatch__label">采样中…</span>
+                  )}
+                </div>
+              )}
+              {usesCover && (
+                <>
+                  <Row label="柔化">
+                    <Slider value={preset.bg.blur} min={0} max={120} onChange={(v) => setPath('bg.blur', v)} suffix="px" />
+                  </Row>
+                  <Row label="封面显影">
+                    <Slider value={preset.bg.reveal} min={0} max={1} step={0.02} onChange={(v) => setPath('bg.reveal', v)} />
+                  </Row>
+                  <div className="set-hint">
+                    色相和构图都来自这张封面：柔化越小越像原图；显影再叠一层更清晰的原图，只负责把轮廓点出来。
+                  </div>
+                </>
+              )}
+              {wantsEffectBg && (
                 <>
                   <Row label="流动速度">
                     <Slider value={preset.bg.effectSpeed} min={0.2} max={2} step={0.05} onChange={(v) => setPath('bg.effectSpeed', v)} />
@@ -478,21 +592,6 @@ export default function EditorPanel({
                   <Row label="色彩强度">
                     <Slider value={preset.bg.effectIntensity} min={0.4} max={1.4} step={0.05} onChange={(v) => setPath('bg.effectIntensity', v)} />
                   </Row>
-                  <div className="cover-swatch">
-                    <span className="cover-swatch__label">
-                      {coverFallback ? '封面无彩色，已用灰调' : '从封面采到'}
-                    </span>
-                    {coverColors.length ? (
-                      coverColors.map((c, i) => (
-                        <i key={i} className="cover-swatch__dot" style={{ background: c }} title={c} />
-                      ))
-                    ) : (
-                      <span className="cover-swatch__label">采样中…</span>
-                    )}
-                  </div>
-                  <div className="set-hint">
-                    色相取自当前歌曲封面，会按背景需要做少量提亮；没有封面时用下面的配色兜底。
-                  </div>
                 </>
               )}
               {preset.bg.mode === 'solid' && (
@@ -513,17 +612,32 @@ export default function EditorPanel({
                     />
                   </Row>
                 ))}
-              <Row label="模糊">
-                <Slider value={preset.bg.blur} min={0} max={160} onChange={(v) => setPath('bg.blur', v)} suffix="px" />
-              </Row>
               <Row label="压暗">
                 <Slider value={preset.bg.dim} min={0} max={1} step={0.02} onChange={(v) => setPath('bg.dim', v)} />
               </Row>
               <Row label="光晕">
                 <input type="checkbox" checked={preset.bg.glow} onChange={(e) => setPath('bg.glow', e.target.checked)} />
               </Row>
+              <Row label="电影镜头">
+                <Slider value={preset.bg.camera} min={0} max={1} step={0.05} onChange={(v) => setPath('bg.camera', v)} />
+              </Row>
+              <Row label="星河流">
+                <Slider value={preset.bg.particles} min={0} max={1} step={0.05} onChange={(v) => setPath('bg.particles', v)} />
+              </Row>
+              <Row label="节拍冲击">
+                <Slider value={preset.bg.beat} min={0} max={1} step={0.05} onChange={(v) => setPath('bg.beat', v)} />
+              </Row>
+              <Row label="封面涟漪">
+                <Slider value={preset.bg.ripple} min={0} max={1} step={0.05} onChange={(v) => setPath('bg.ripple', v)} />
+              </Row>
+              <Row label="封面背板">
+                <Slider value={preset.bg.backplate} min={0} max={1} step={0.05} onChange={(v) => setPath('bg.backplate', v)} />
+              </Row>
               <Row label="颗粒">
                 <input type="checkbox" checked={preset.bg.grain} onChange={(e) => setPath('bg.grain', e.target.checked)} />
+              </Row>
+              <Row label="逐字点亮">
+                <input type="checkbox" checked={preset.lyric.lit} onChange={(e) => setPath('lyric.lit', e.target.checked)} />
               </Row>
               <Row label="封面方图">
                 <input type="checkbox" checked={preset.bg.showCover} onChange={(e) => setPath('bg.showCover', e.target.checked)} />
@@ -677,6 +791,18 @@ export default function EditorPanel({
           <>
             <div className="set-meta">
               {preset.stage.width}×{preset.stage.height} · MP4 / WebM
+            </div>
+
+            {/* U4：导出预览 —— 用的是导出真正走的 drawFrame，
+                调节背景/字体/裁剪点时能当场看到成片长什么样 */}
+            <div className="set-preview">
+              <canvas
+                ref={previewRef}
+                width={preset.stage.width}
+                height={preset.stage.height}
+                aria-label="导出画面预览"
+              />
+              <span className="set-preview__tag">{previewAt.toFixed(1)}s</span>
             </div>
 
             <Row label="起点秒">

@@ -2,7 +2,15 @@ import type { RhymeColor } from '../lyrics/types'
 import { COLOR_ORDER } from '../lyrics/types'
 
 /** 背景模式：封面模糊 / 纯黑 / 纯色 / 渐变 / 随机取色 / 流体 / 极光 */
-export type BgMode = 'cover' | 'black' | 'solid' | 'gradient' | 'random' | 'flow' | 'aurora'
+export type BgMode =
+  | 'cover'
+  | 'video'
+  | 'black'
+  | 'solid'
+  | 'gradient'
+  | 'random'
+  | 'flow'
+  | 'aurora'
 
 /** 歌词花式：实心 / 描边 / 霓虹 / 渐变描边 */
 export type LyricStyle = 'solid' | 'outline' | 'neon' | 'shadow'
@@ -15,7 +23,7 @@ export type Preset = {
   name: string
   bg: {
     mode: BgMode
-    /** 毛玻璃模糊半径 px */
+    /** 柔化半径 px（越小越能看出封面的构图） */
     blur: number
     /** 暗角遮罩强度 0..1 */
     dim: number
@@ -27,6 +35,18 @@ export type Preset = {
     glow: boolean
     /** 封面模式是否显示右侧方形封面 */
     showCover: boolean
+    /** 封面「显影」强度 0..1：叠一层很淡的原图，让背景真的是那张封面 */
+    reveal: number
+    /** 电影镜头：底色层极慢推近 + 跟鼓点轻推，0 关闭 */
+    camera: number
+    /** 星河流粒子强度 0..1，0 关闭 */
+    particles: number
+    /** 节拍冲击（闪光 + 背景轻震）0..1，0 关闭 */
+    beat: number
+    /** 封面涟漪 0..1，0 关闭 */
+    ripple: number
+    /** 悬浮大封面背板 0..1，0 关闭 */
+    backplate: number
     /** 流体 / 极光的动画速度 0.2~2 */
     effectSpeed: number
     /** 流体 / 极光的色彩强度 0.4~1.4 */
@@ -60,6 +80,8 @@ export type Preset = {
     showWatermark: boolean
     /** 非当前行不透明度 */
     dimOpacity: number
+    /** 逐字点亮：当前行按唱到的位置逐字亮起 */
+    lit: boolean
   }
   rhyme: {
     /** 11 个韵色 */

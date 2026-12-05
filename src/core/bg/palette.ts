@@ -10,10 +10,16 @@ export type CoverPalette = {
   dominant: string
   /** cover = 真的从封面色相采到；fallback = 封面无彩色，用明度推导的灰调 */
   source: 'cover' | 'fallback'
+  /**
+   * 封面上最亮那一块的位置与颜色（归一化到封面 0~1 坐标）。
+   * 用来把背景光晕钉在「封面真正亮的地方」——光从画面里透出来，
+   * 而不是永远从左上角打一盏固定的灯。
+   */
+  bright?: { x: number; y: number; color: string }
 }
 
 const CACHE = new Map<string, CoverPalette>()
-const LS_PREFIX = 'rhymelens.covercolor.v1:'
+const LS_PREFIX = 'rhymelens.covercolor.v2:'
 
 function hashKey(url: string): string {
   let h = 2166136261
@@ -148,6 +154,37 @@ function analyze(img: HTMLImageElement): CoverPalette | null {
         hslBoost(v.r / v.weight, v.g / v.weight, v.b / v.weight),
       )
 
+    // 高光锚点：最亮的那一小撮像素在哪儿、是什么颜色。
+    // 背景光晕照这个位置打，视觉上就是「封面本身在发光」。
+    const lums: { i: number; v: number }[] = []
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 180) continue
+      lums.push({ i, v: data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114 })
+    }
+    lums.sort((a, b) => b.v - a.v)
+    const take = Math.min(lums.length, Math.max(8, Math.floor(lums.length * 0.06)))
+    let bx = 0
+    let by = 0
+    let br = 0
+    let bg2 = 0
+    let bb = 0
+    for (let k = 0; k < take; k++) {
+      const { i } = lums[k]
+      bx += (i / 4) % N
+      by += Math.floor(i / 4 / N)
+      br += data[i]
+      bg2 += data[i + 1]
+      bb += data[i + 2]
+    }
+    const bright =
+      take > 0 && lums[0].v > 70
+        ? {
+            x: bx / take / (N - 1),
+            y: by / take / (N - 1),
+            color: hslBoost(br / take, bg2 / take, bb / take),
+          }
+        : undefined
+
     if (!ranked.length) {
       // 黑白 / 极低饱和封面：采不到色相，但也不能退回与封面无关的固定色。
       // 用整张图的平均明度推一组低饱和冷调，视觉上仍属于这张封面。
@@ -173,11 +210,42 @@ function analyze(img: HTMLImageElement): CoverPalette | null {
         source: 'fallback',
       }
     }
-    return { colors: ranked, dominant: ranked[0], source: 'cover' }
+    return { colors: ranked, dominant: ranked[0], source: 'cover', bright }
   } catch {
     // 跨域未授权 / 画布被污染都会走这里
     return null
   }
+}
+
+/** hex → "r,g,b"，给 CSS 的 rgba(var(--x), a) 用 */
+export function hexRgb(hex: string): string {
+  const h = (hex || '').replace('#', '')
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h
+  const n = parseInt(full, 16)
+  if (!Number.isFinite(n)) return '120,140,255'
+  return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`
+}
+
+/** 压暗遮罩用的近黑色：以中性近黑为主、只染一点点主色。
+ *  染多了暖色封面会变成一坨棕，看起来"脏"；染一点点才有整幅图同色的观感。 */
+export function veilRgb(hex: string): string {
+  const [r, g, b] = hexRgb(hex).split(',').map(Number)
+  const mix = (base: number, v: number, floor: number) =>
+    Math.round(base * 0.66 + Math.max(floor, v * 0.22) * 0.34)
+  return [mix(6, r, 6), mix(6, g, 6), mix(9, b, 9)].join(',')
+}
+
+/** 同步版本：已经拿到图片对象时直接分析（导出路径用，不想等 Promise） */
+export function paletteFromImage(img: HTMLImageElement): CoverPalette | null {
+  return analyze(img)
+}
+
+/** 跨域封面走本地代理才能取色；同源封面直接读 */
+export function coverSource(url: string | undefined | null): string {
+  if (!url) return ''
+  if (url.startsWith('/') || url.startsWith('data:') || url.startsWith('blob:')) return url
+  if (/^https?:\/\//i.test(url)) return `/ne/cover?url=${encodeURIComponent(url)}`
+  return url
 }
 
 /** 取封面主色；命中缓存直接返回 */

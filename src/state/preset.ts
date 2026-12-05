@@ -9,7 +9,17 @@ const SLOTS_KEY = 'rhymelens.preset.slots.v1'
 function load(): Preset {
   try {
     const raw = localStorage.getItem(KEY)
-    if (raw) return normalizePreset(JSON.parse(raw))
+    if (raw) {
+      const obj = JSON.parse(raw)
+      // 老预设是照着「重度模糊」那一版调的（默认就是 92px），
+      // 迁移到新的封面柔光，否则老用户永远看不到封面的构图。
+      const bg = obj?.bg
+      if (bg && bg.reveal === undefined) {
+        if (bg.blur === 92) bg.blur = 34
+        bg.reveal = 0.42
+      }
+      return normalizePreset(obj)
+    }
   } catch {
     /* 坏数据回默认 */
   }

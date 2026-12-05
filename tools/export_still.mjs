@@ -33,7 +33,7 @@ await ev(`document.querySelector('.topbar__edit').click()`)
 await wait(400)
 await ev(`document.querySelectorAll('.set-tab')[2].click()`)
 await wait(300)
-await ev(`(()=>{const s=document.querySelector('.set-select[value="${scale}"]')||document.querySelector('.set-export--still').closest('.set-body').querySelector('select');const set=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;set.call(s,'${scale}');s.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('.set-export--still').click();return true})()`)
+await ev(`(()=>{const sec=[...document.querySelectorAll('.set-sub')].find(e=>e.textContent.includes('高清图片'));const row=sec.nextElementSibling;const s=row.querySelector('select');const set=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;set.call(s,'${scale}');s.dispatchEvent(new Event('change',{bubbles:true}));document.querySelectorAll('.set-export--still')[1].click();return true})()`)
 
 let data = null
 for (let i = 0; i < 40; i++) {

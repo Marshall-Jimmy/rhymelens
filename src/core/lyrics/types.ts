@@ -44,6 +44,8 @@ export type LyricLine = {
   t: number
   /** 结束秒（可缺省，由下一句推断） */
   end?: number
+  /** 逐字时间（秒，绝对时间）。增强 LRC 才有；没有就按字符数均分 */
+  wordT?: number[]
   text: string
   section?: Section
   /** 原视频的人工标注（ground truth） */

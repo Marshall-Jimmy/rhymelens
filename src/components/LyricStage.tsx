@@ -9,6 +9,7 @@ import { seekTo } from '../state/wave'
 import { usePreset } from '../state/preset'
 import { eraseChar, paintChar, useAnnotations } from '../state/annotations'
 import MarkToolbar from './MarkToolbar'
+import StageFx from './StageFx'
 
 const staticMode = () =>
   typeof location !== 'undefined' && location.search.includes('static')
@@ -31,7 +32,18 @@ function lineIndexAt(times: number[], t: number): number {
   return t < times[0] ? 0 : hit
 }
 
-function LineText({ text, marks, editMode }: { text: string; marks: Mark[]; editMode: boolean }) {
+function LineText({
+  text,
+  marks,
+  editMode,
+  split,
+}: {
+  text: string
+  marks: Mark[]
+  editMode: boolean
+  /** 当前行才拆成逐字：整行一起淡入太"平"，但全曲都拆 span 又太贵 */
+  split: boolean
+}) {
   const colorAt = useMemo(() => {
     const m = new Map<number, { c: RhymeColor; near?: boolean }>()
     for (const mk of marks) {
@@ -41,7 +53,7 @@ function LineText({ text, marks, editMode }: { text: string; marks: Mark[]; edit
     return m
   }, [marks])
 
-  if (marks.length === 0 && !editMode) return <>{text}</>
+  if (marks.length === 0 && !editMode && !split) return <>{text}</>
 
   return (
     <>
@@ -86,6 +98,9 @@ const Row = memo(
     const focus = {
       ['--line-scale' as string]: (1 - d * 0.009).toFixed(4),
       ['--line-dim' as string]: (1 - d * 0.055).toFixed(3),
+      // 3D 分层：离当前行越远越往后退，配合 .lyric-stage__inner 的 perspective
+      // 才有「歌词排在一个空间里」的感觉。超过 6 行早就被遮罩盖掉了，不再加 z。
+      ['--line-z' as string]: `${-(d * 34)}px`,
     }
     return (
       <div
@@ -98,7 +113,7 @@ const Row = memo(
         tabIndex={-1}
       >
         <span className="lyric-line__text">
-          <LineText text={text} marks={marks} editMode={editMode} />
+          <LineText text={text} marks={marks} editMode={editMode} split={state === 'now'} />
         </span>
         {tag && (
           <span
@@ -250,13 +265,18 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
   }, [idx, song.id, lineHeight])
   useEffect(() => () => { yToRef.current?.fn.tween.kill() }, [])
 
-  // 窗口尺寸变化后重新对齐
+  // 窗口尺寸变化后重新对齐。
+  // ⚠️ 这里必须用当前 idx，不能用 lastIdx：lastIdx 在换曲时被置成 -1 当哨兵，
+  // ResizeObserver 在挂载时立刻会跑一次，拿 -1 算出来的 y 会整体偏下约 1.5 行，
+  // 结果就是「当前行不在 38% 的位置、上面一大片空白」。
+  const idxRef = useRef(idx)
+  idxRef.current = idx
   useEffect(() => {
     const wrap = wrapRef.current
     const el = trackRef.current
     if (!wrap || !el) return
     const ro = new ResizeObserver(() => {
-      const y = wrap.clientHeight * 0.38 - lastIdx.current * lineHeight - lineHeight / 2
+      const y = wrap.clientHeight * 0.38 - idxRef.current * lineHeight - lineHeight / 2
       gsap.set(el, { y })
     })
     ro.observe(wrap)
@@ -303,6 +323,55 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
     }
   }, [idx, song.id, preset.rhyme.pop])
 
+  // 逐字点亮：行级 LRC 没有逐字时间，这里按「行内字符数均分」近似，
+  // 有逐字时间的话（song.lines[i].wordT）会被优先使用。
+  // 只改 color，不和进场动画抢 opacity（那个是 GSAP 内联的）。
+  useEffect(() => {
+    if (staticMode()) return
+    const repeat = preset.lyric.lit ?? true
+    if (!repeat) return
+    const track = trackRef.current
+    const lineEl = track?.children[idx] as HTMLElement | undefined
+    if (!lineEl) return
+    const chars = Array.from(lineEl.querySelectorAll<HTMLElement>('.ch'))
+    if (chars.length < 2) return
+
+    const line = song.lines[idx]
+    const start = (line?.t ?? 0) + usePlayer.getState().offset
+    const next = song.lines[idx + 1]?.t
+    const end = next != null ? next + usePlayer.getState().offset : start + 3
+    const span = Math.max(0.4, end - start)
+    const wordT = line?.wordT
+
+    let raf = 0
+    let lit = -1
+    const paint = (count: number) => {
+      for (let i = 0; i < chars.length; i++) {
+        chars[i].style.color = i < count ? '' : 'rgba(245,247,251,0.3)'
+      }
+    }
+    const tick = () => {
+      raf = requestAnimationFrame(tick)
+      const t = usePlayer.getState().time
+      let count = 0
+      if (wordT && wordT.length === chars.length) {
+        for (let i = 0; i < chars.length; i++) if (wordT[i] + usePlayer.getState().offset <= t) count++
+      } else {
+        const p = (t - start) / span
+        count = Math.max(0, Math.min(chars.length, Math.floor(p * chars.length + 0.0001)))
+      }
+      if (count !== lit) {
+        lit = count
+        paint(count)
+      }
+    }
+    tick()
+    return () => {
+      cancelAnimationFrame(raf)
+      for (const c of chars) c.style.color = ''
+    }
+  }, [idx, song.id, preset.lyric.lit])
+
   useEffect(() => {
     lastIdx.current = -1
   }, [song.id])
@@ -342,11 +411,21 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
           <span className="stage-wm__artist">{song.artist}</span>
         </div>
       )}
-      {preset.bg.mode === 'cover' && preset.bg.showCover && song.id.startsWith('ne-') && song.cover && (
+      {/* 方形封面：背景是这张图的柔化版，封面本人在场，
+          两者摆在一起才一眼看得出「背景是从这张封面来的」 */}
+      {preset.bg.mode === 'cover' && preset.bg.showCover && song.cover && (
         <div className="stage-art" aria-hidden>
           <img src={song.cover} alt="" draggable={false} />
         </div>
       )}
+      <StageFx
+        cover={song.cover}
+        plate={preset.bg.backplate}
+        ripple={preset.bg.ripple}
+        colors={[preset.bg.colors[0], preset.bg.colors[1], preset.bg.colors[2]]}
+        songId={song.id}
+        anchor={{ x: 0.5, y: 0.42 }}
+      />
       <div className="lyric-stage__inner" ref={wrapRef}>
         {song.lines.length === 0 ? (
           <div className="lyric-empty">

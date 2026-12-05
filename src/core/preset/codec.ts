@@ -17,6 +17,12 @@ const SHORT: Record<string, string> = {
   'bg.grain': 'bg',
   'bg.glow': 'bl',
   'bg.showCover': 'bv',
+  'bg.reveal': 'br',
+  'bg.camera': 'bk',
+  'bg.particles': 'bp',
+  'bg.beat': 'bt',
+  'bg.ripple': 'rl',
+  'bg.backplate': 'bq',
   'font.family': 'ff',
   'font.weight': 'fw',
   'font.size': 'fs',
@@ -33,6 +39,7 @@ const SHORT: Record<string, string> = {
   'lyric.showTag': 'yt',
   'lyric.showWatermark': 'yw',
   'lyric.dimOpacity': 'yo',
+  'lyric.lit': 'yl',
   'rhyme.glow': 'rg',
   'rhyme.nearUnderline': 'rn',
   'rhyme.pop': 'rp',
@@ -121,7 +128,7 @@ export function decodePreset(code: string): Preset {
   }
   merge(out, base)
   out.v = 1
-  return out as Preset
+  return normalizePreset(out as Preset)
 }
 
 /** 导出为 JSON 文件用的对象（带元信息） */
@@ -159,5 +166,15 @@ export function normalizePreset(p: Preset): Preset {
   }
   merge(out, p)
   out.v = 1
+  // 尺寸兜底：分享码 / 手改文件里出现过 0 或缺失的 stage，
+  // 直接拿去建画布会得到 0 宽画布，导出与预览一起白屏。
+  const w = Math.round(Number(out.stage?.width))
+  const h = Math.round(Number(out.stage?.height))
+  const fps = Math.round(Number(out.stage?.fps))
+  out.stage = {
+    width: Number.isFinite(w) && w >= 320 ? w : 1280,
+    height: Number.isFinite(h) && h >= 240 ? h : 720,
+    fps: Number.isFinite(fps) ? Math.max(12, Math.min(60, fps)) : 30,
+  }
   return out as Preset
 }
