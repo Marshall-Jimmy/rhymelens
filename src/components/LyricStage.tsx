@@ -115,6 +115,8 @@ const Row = memo(
 )
 
 export default function LyricStage({ song, scheme }: { song: Song; scheme: SchemeAnalysis | null }) {
+  // 内置样例自带人工标注时不需要引擎，导入曲目才要等分析结果
+  const needsEngine = useMemo(() => !song.lines.some((l) => l.marks?.length), [song])
   // 只订阅派生出的行号：time 每 50ms 变一次，但 idx 平均几秒才变一次
   const times = useMemo(() => song.lines.map((l) => l.t), [song])
   const idx = usePlayer((s) => lineIndexAt(times, s.time - s.offset + 0.04))
@@ -327,6 +329,14 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
           <div className="lyric-empty">
             <span>这首歌没有歌词</span>
             <span className="lyric-empty__sub">换个曲目，或导入带 LRC 的歌</span>
+          </div>
+        ) : !scheme && needsEngine ? (
+          // 引擎分析中：先摆三行骨架，保持歌词区的体量感，避免布局跳动
+          <div className="lyric-skeleton" aria-hidden>
+            {[92, 74, 84].map((w, i) => (
+              <span key={i} className="lyric-skeleton__bar" style={{ width: `${w}%` }} />
+            ))}
+            <span className="lyric-skeleton__hint">正在分析韵脚…</span>
           </div>
         ) : (
           <div

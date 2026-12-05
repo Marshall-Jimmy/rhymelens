@@ -459,9 +459,12 @@ input {
 }
 
 .menu__list {
+  flex: 1 1 auto;
   overflow-y: auto;
   min-height: 0;
   padding: 2px 0 2px;
+  /* 虚拟列表需要确定的滚动视口，flex 撑满剩余高度 */
+  overscroll-behavior: contain;
 }
 
 .menu__sec {
@@ -2251,4 +2254,140 @@ input {
   font-size: 9.5px;
   color: var(--ink-ghost);
   letter-spacing: 0.03em;
+}
+
+/* ============================================================
+   P4：玻璃分层与性能降级
+   ------------------------------------------------------------
+   1. 只有顶层容器用 backdrop-filter，列表项一律去掉（滚动时不重绘背景）
+   2. 弹层加 contain:paint，限制重绘范围
+   3. 系统开启「减少透明度」时，玻璃降级为不透明底
+   ============================================================ */
+
+/* 列表项不再各自模糊：它们本来就在玻璃面板里，叠一层只会重复合成 */
+.mrow,
+.set-preset,
+.set-slot,
+.track {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 弹层容器：限制绘制范围，滚动列表时不牵动整页合成 */
+.menu,
+.set-pop,
+.modal {
+  contain: paint;
+  will-change: opacity, transform;
+}
+
+/* 动画结束后移除 will-change，避免长期占着合成层（uiMotion 会清 transform，这里兜底） */
+.menu:not([style*="transform"]),
+.set-pop:not([style*="transform"]) {
+  will-change: auto;
+}
+
+/* 低端设备 / 系统偏好：去掉模糊，换成更实的底色，保证可读且省 GPU */
+@media (prefers-reduced-transparency: reduce) {
+  .glass,
+  .menu,
+  .set-pop,
+  .modal,
+  .lyric-stage {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-color: #101016;
+  }
+  .glass::before {
+    opacity: 0.25;
+  }
+}
+
+/* 系统要求减少动效时，进度条过渡也去掉 */
+@media (prefers-reduced-motion: reduce) {
+  .set-progress span {
+    transition: none !important;
+  }
+}
+
+/* ============================================================
+   U3：空状态与加载骨架
+   ============================================================ */
+
+.menu__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 26px 16px 22px;
+  text-align: center;
+}
+.menu__empty__title {
+  font-size: 11.5px;
+  color: var(--ink-dim);
+}
+.menu__empty__hint {
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--ink-ghost);
+}
+.menu__empty__btn {
+  margin-top: 6px;
+  padding: 6px 14px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--glass-line-soft);
+}
+.menu__empty__btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+}
+
+/* 引擎分析中的骨架：三条发光条，模拟歌词行的体量 */
+.lyric-skeleton {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 18px;
+  height: 100%;
+  padding: 0 8%;
+  animation: skelIn 0.4s var(--ease) both;
+}
+@keyframes skelIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.lyric-skeleton__bar {
+  height: 19px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.045) 0%,
+    rgba(255, 255, 255, 0.11) 40%,
+    rgba(255, 255, 255, 0.045) 80%
+  );
+  background-size: 220% 100%;
+  animation: skelSweep 1.5s ease-in-out infinite;
+}
+.lyric-skeleton__bar:nth-child(2) { animation-delay: 0.16s; }
+.lyric-skeleton__bar:nth-child(3) { animation-delay: 0.32s; }
+@keyframes skelSweep {
+  from { background-position: 140% 0; }
+  to { background-position: -60% 0; }
+}
+.lyric-skeleton__hint {
+  margin-top: 4px;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--ink-ghost);
+}
+
+/* 减少动效：骨架不扫光，改为静态 */
+@media (prefers-reduced-motion: reduce) {
+  .lyric-skeleton__bar {
+    animation: none;
+    background: rgba(255, 255, 255, 0.07);
+  }
 }

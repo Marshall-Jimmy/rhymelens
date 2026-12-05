@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Virtualizer, type VirtualizerHandle } from 'virtua'
 import { useLibrary } from '../state/library'
 import { usePlayer } from '../state/player'
 import type { Song } from '../core/lyrics/types'
@@ -51,6 +52,32 @@ export default function SongMenu({
     }
   }, [songs, q, isImported])
 
+  /**
+   * 扁平化成「分组标题 + 曲目行」的一维数组，交给 Virtualizer。
+   * 1500+ 首的曲库只渲染视口内约 20 行，滚动不掉帧。
+   */
+  type Item =
+    | { kind: 'sec'; key: string; label: string; count: number }
+    | { kind: 'song'; key: string; song: Song }
+  const items = useMemo<Item[]>(() => {
+    const out: Item[] = []
+    if (groups.imported.length) {
+      out.push({ kind: 'sec', key: 'sec-imported', label: '已导入', count: groups.imported.length })
+      for (const s of groups.imported) out.push({ kind: 'song', key: s.id, song: s })
+    }
+    if (groups.builtin.length) {
+      out.push({ kind: 'sec', key: 'sec-builtin', label: '内置样例', count: groups.builtin.length })
+      for (const s of groups.builtin) out.push({ kind: 'song', key: s.id, song: s })
+    }
+    return out
+  }, [groups])
+
+  const vRef = useRef<VirtualizerHandle>(null)
+  const activeIndex = useMemo(
+    () => items.findIndex((it) => it.kind === 'song' && it.song.id === songId),
+    [items, songId],
+  )
+
   // 挂到 body 上，用 fixed 定位在「当前曲目」下方（避免被歌词层盖住）
   /**
    * 面板贴在当前曲目右下方：歌词在左侧，这样展开时基本只压住空白区，
@@ -86,11 +113,13 @@ export default function SongMenu({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anchor, placement])
 
-  // 打开时把当前项滚进可视区
+  // 打开时把当前项滚进可视区（虚拟列表要用 scrollToIndex，DOM 里可能还没这一行）
   useEffect(() => {
-    const el = listRef.current?.querySelector<HTMLElement>('[data-active="true"]')
-    el?.scrollIntoView({ block: 'nearest' })
-  }, [])
+    if (activeIndex < 0) return
+    // 等面板定位完成再滚，否则高度还没算出来
+    const id = window.setTimeout(() => vRef.current?.scrollToIndex(activeIndex, { align: 'nearest' }), 30)
+    return () => window.clearTimeout(id)
+  }, [activeIndex])
 
   // 点外面 / Esc 收起
   useEffect(() => {
@@ -148,6 +177,7 @@ export default function SongMenu({
     <div
       className="menu glass"
       data-placement={placement}
+      data-origin={placement === 'up' ? 'left bottom' : 'right top'}
       role="dialog"
       aria-label="曲库"
       ref={boxRef}
@@ -177,27 +207,44 @@ export default function SongMenu({
       </div>
 
       <div className="menu__list" ref={listRef}>
-        {groups.imported.length > 0 && (
-          <>
-            <div className="menu__sec">
-              <span>已导入</span>
-              <i className="menu__rule" />
-              <em>{groups.imported.length}</em>
-            </div>
-            {groups.imported.map(row)}
-          </>
+        {total > 0 && (
+          <Virtualizer ref={vRef} scrollRef={listRef}>
+            {items.map((it) =>
+              it.kind === 'sec' ? (
+                <div className="menu__sec" key={it.key}>
+                  <span>{it.label}</span>
+                  <i className="menu__rule" />
+                  <em>{it.count}</em>
+                </div>
+              ) : (
+                <div key={it.key}>{row(it.song)}</div>
+              ),
+            )}
+          </Virtualizer>
         )}
-        {groups.builtin.length > 0 && (
-          <>
-            <div className="menu__sec">
-              <span>内置样例</span>
-              <i className="menu__rule" />
-              <em>{groups.builtin.length}</em>
-            </div>
-            {groups.builtin.map(row)}
-          </>
+        {total === 0 && (
+          <div className="menu__empty">
+            <span className="menu__empty__title">
+              {q.trim() ? `没找到「${q.trim()}」` : '曲库还是空的'}
+            </span>
+            <span className="menu__empty__hint">
+              {q.trim() ? '试试歌名、歌手，或换个关键词' : '导入网易云歌单，或从内置样例开始'}
+            </span>
+            {q.trim() ? (
+              <button className="menu__empty__btn" onClick={() => setQ('')}>清空搜索</button>
+            ) : (
+              <button
+                className="menu__empty__btn"
+                onClick={() => {
+                  onImport()
+                  onClose()
+                }}
+              >
+                导入歌单
+              </button>
+            )}
+          </div>
         )}
-        {total === 0 && <div className="menu__empty">没有匹配的曲目</div>}
       </div>
 
       <div className="menu__foot">

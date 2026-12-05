@@ -28,7 +28,7 @@ export default function MarkToolbar({
   const changed = Object.keys(overrides[song.id] || {}).length
 
   return (
-    <div className="markbar" role="toolbar" aria-label="韵脚标注工具">
+    <div className="markbar" data-origin="center bottom" role="toolbar" aria-label="韵脚标注工具">
       <span className="markbar__hint">点字改色 · 拖过连续</span>
       <div className="markbar__colors">
         {COLOR_ORDER.map((c) => (

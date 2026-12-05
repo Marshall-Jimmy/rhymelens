@@ -412,6 +412,7 @@ export default function EditorPanel({
     <div
       ref={boxRef}
       className="set-pop glass"
+      data-origin="right top"
       role="dialog"
       aria-label="编辑设置"
       style={pos ? { top: pos.top, left: pos.left } : { visibility: 'hidden' }}

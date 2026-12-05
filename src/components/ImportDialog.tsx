@@ -136,7 +136,7 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
 
   return createPortal(
     <div className="modal-mask" onClick={onClose}>
-      <div className="modal glass" onClick={(e) => e.stopPropagation()}>
+      <div className="modal glass" data-origin="center center" onClick={(e) => e.stopPropagation()}>
         <div className="modal__head">
           <div>
             <div className="modal__title">导入歌单</div>

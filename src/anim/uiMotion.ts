@@ -127,18 +127,21 @@ export function installUiMotion(): () => void {
           node.querySelectorAll<HTMLElement>(PANELS).forEach((n) => list.push(n))
         }
         for (const el of list) {
+          // 从锚点方向「长出来」：面板用 data-origin 标注锚点相对位置，
+          // 例如 up 弹层锚在左下角，就用 left bottom 作 transform-origin。
+          const origin = el.dataset.origin || 'top center'
+          gsap.set(el, { transformOrigin: origin })
           const tw = gsap.fromTo(
             el,
-            { opacity: 0, y: -8, scale: 0.985 },
+            { opacity: 0, scale: 0.94 },
             {
               opacity: 1,
-              y: 0,
               scale: 1,
-              duration: 0.3,
+              duration: 0.22,
               ease: 'power2.out',
               overwrite: 'auto',
               force3D: true,
-              clearProps: 'transform',
+              clearProps: 'transform,transformOrigin',
             },
           )
           tweens.add(tw)
