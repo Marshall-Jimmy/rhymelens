@@ -41,6 +41,18 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhBRkQ0Qjc3NjAyNjAxMTMKUldRVEFTWmdkMHY5aWc4SUhhZWVFaE5MUG5lMDNJM3p6bTVVc0wxWXhJUzUwTVVzY2VXTXZvNnUK",
+      "endpoints": [
+        "https://github.com/Marshall-Jimmy/rhymelens/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

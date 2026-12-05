@@ -30,6 +30,17 @@ RhymeLens 把说唱歌词按押韵关系逐字染色，像短视频里的「韵�
 
 两个版本功能完全一致。Windows 需有 WebView2 运行时（Win11 / 较新 Win10 一般已内置）；`SHA256SUMS.txt` 可校验下载完整性。
 
+### 自动更新（仅桌面版）
+
+安装版内置 Tauri updater，可在**编辑 → 更新**里设置：
+
+- **检查方式**：启动时检查 / 每天检查一次 / 关闭自动检查；
+- **立即检查更新**：手动触发；
+- 发现新版本会显示版本号、发布日期和更新说明，由你决定何时「下载并安装」，安装后自动重启；也可「跳过此版本」。
+
+更新包经过签名验证，端点为 `https://github.com/Marshall-Jimmy/rhymelens/releases/latest/download/latest.json`。
+浏览器版无需更新，刷新页面即为最新。便携版不带更新器，需要更新时重新下载新版 zip。
+
 > 桌面端为兼容本机安全策略，在 `tauri.conf.json` 里带了 `--no-sandbox --disable-gpu-sandbox`。在普通环境里如不需要，可自行移除这两个参数。
 
 ## 从源码运行
@@ -42,7 +53,7 @@ npm run app        # 推荐：起本地服务并打开浏览器
 npm run dev        # 开发模式 http://127.0.0.1:1420
 npx tauri dev      # 桌面窗口（开发）
 npx tauri build    # 桌面安装包
-npm run package    # 一键打包：便携版 + 安装包，只留最近 3 版
+npm run package    # 一键打包：便携版 + 签名安装包 + latest.json，只留最近 3 版
 npm test           # 44 个单元测试
 ```
 
@@ -92,13 +103,23 @@ src/
   core/lyrics/      数据类型
   data/songs/       8 首内置样例（逐字标注）
   components/       界面
-  state/            播放状态、曲库、预设、标注
+  state/            播放状态、曲库、预设、标注、更新
   anim/             统一 GSAP 动效层
 server/             本地静态服务 + 网易云转发（零依赖）
 tools/              打包、CDP 验收、素材处理脚本
 src-tauri/          Tauri 2 桌面壳
 releases/           打包产物（每个版本便携版 + 安装版，保留最近 3 版）
 ```
+
+## 发布新版本
+
+1. 更新 `package.json` 与 `src-tauri/tauri.conf.json` 里的 `version`；
+2. `npm run package`（需要更新签名私钥，默认在仓库外的 `.rhymelens-keys/rhymelens.key`，
+   可用 `TAURI_SIGNING_PRIVATE_KEY` 覆盖；**私钥丢失后已安装用户将无法收到更新**）；
+3. 把 `releases/v<版本>/` 里的全部文件上传到新的 GitHub Release；
+4. `node tools/push.mjs "chore: release vX.Y.Z"` 推送源码。
+
+`latest.json` 里的下载地址指向该 Release，公钥写在 `tauri.conf.json`，私钥绝不入库。
 
 ## 许可与说明
 

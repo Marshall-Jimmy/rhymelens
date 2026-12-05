@@ -8,7 +8,12 @@
  * 产物：releases/v0.1.0/
  *   RhymeLens_0.1.0_x64-portable.zip   便携版（exe + 使用说明，解压即用）
  *   RhymeLens_0.1.0_x64-setup.exe      NSIS 安装包
- *   SHA256SUMS.txt                     两个文件的校验和
+ *   RhymeLens_0.1.0_x64-setup.exe.sig  更新签名
+ *   latest.json                        Tauri updater 端点文件
+ *   SHA256SUMS.txt                     文件校验和
+ *
+ * 签名私钥放在仓库外，默认 C:/Users/cronu/Documents/Workspace/.rhymelens-keys/rhymelens.key，
+ * 可用 TAURI_SIGNING_PRIVATE_KEY 环境变量覆盖。丢失私钥后无法为已安装用户发布更新。
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -22,10 +27,18 @@ const VERSION = PKG.version
 const RELEASES = path.join(ROOT, 'releases')
 const OUT = path.join(RELEASES, `v${VERSION}`)
 const NO_BUILD = process.argv.includes('--no-build')
+const REPO = process.env.RHYMELENS_REPO || 'Marshall-Jimmy/rhymelens'
+const KEY = process.env.TAURI_SIGNING_PRIVATE_KEY
+  || path.join(path.dirname(ROOT), '.rhymelens-keys', 'rhymelens.key')
 
-function run(cmd, args) {
+function run(cmd, args, env = {}) {
   console.log(`\n$ ${cmd} ${args.join(' ')}`)
-  execFileSync(cmd, args, { cwd: ROOT, stdio: 'inherit', shell: process.platform === 'win32' })
+  execFileSync(cmd, args, {
+    cwd: ROOT,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+    env: { ...process.env, ...env },
+  })
 }
 
 function sha256(file) {
@@ -54,8 +67,11 @@ function prune() {
 }
 
 if (!NO_BUILD) {
+  if (!fs.existsSync(KEY)) {
+    throw new Error(`找不到更新签名私钥：${KEY}\n请设置 TAURI_SIGNING_PRIVATE_KEY 或恢复该文件。`)
+  }
   run('npm', ['run', 'build'])
-  run('npx', ['tauri', 'build'])
+  run('npx', ['tauri', 'build'], { TAURI_SIGNING_PRIVATE_KEY: KEY })
 }
 
 const exe = path.join(ROOT, 'src-tauri/target/release/rhymelens.exe')
@@ -92,12 +108,33 @@ const zipPy = "import zipfile,os,sys; z=zipfile.ZipFile(sys.argv[2],'w',zipfile.
 execFileSync('python', ['-c', zipPy, staging, portable], { cwd: ROOT, stdio: 'inherit' })
 fs.rmSync(staging, { recursive: true, force: true })
 
-// 安装包
+// 安装包 + 更新签名
 const setupOut = path.join(OUT, path.basename(setup))
 fs.copyFileSync(setup, setupOut)
+const sig = setup + '.sig'
+if (!fs.existsSync(sig)) {
+  throw new Error(`找不到更新签名：${sig}\n请用不带 --no-build 的方式打包，确保私钥环境变量生效。`)
+}
+const sigOut = path.join(OUT, path.basename(sig))
+fs.copyFileSync(sig, sigOut)
 
-// 校验和
-const sums = [path.basename(portable), path.basename(setupOut)]
+// Tauri updater 端点：指向本版本 Release 的安装包与签名
+const downloadBase = `https://github.com/${REPO}/releases/download/v${VERSION}`
+const latest = {
+  version: VERSION,
+  notes: `RhymeLens v${VERSION}`,
+  pub_date: new Date().toISOString(),
+  platforms: {
+    'windows-x86_64': {
+      signature: fs.readFileSync(sigOut, 'utf8').trim(),
+      url: `${downloadBase}/${path.basename(setupOut)}`,
+    },
+  },
+}
+fs.writeFileSync(path.join(OUT, 'latest.json'), JSON.stringify(latest, null, 2) + '\n', 'utf8')
+
+// 校验和（含所有分发文件）
+const sums = [path.basename(portable), path.basename(setupOut), path.basename(sigOut)]
   .map((n) => `${sha256(path.join(OUT, n))}  ${n}`)
   .join('\n') + '\n'
 fs.writeFileSync(path.join(OUT, 'SHA256SUMS.txt'), sums, 'utf8')

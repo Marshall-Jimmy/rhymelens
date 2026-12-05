@@ -12,6 +12,7 @@ import LyricStage from './components/LyricStage'
 import Transport from './components/Transport'
 import ImportDialog from './components/ImportDialog'
 import { usePreset } from './state/preset'
+import { useUpdater } from './state/updater'
 
 const isStatic = () => typeof location !== 'undefined' && location.search.includes('static')
 
@@ -26,6 +27,12 @@ export default function App() {
 
   // 统一交互动效：只装一次，卸载时清理所有 tween 与 observer
   useEffect(() => installUiMotion(), [])
+
+  // 按用户设置检查更新：关闭 / 启动 / 每天一次
+  useEffect(() => {
+    const timer = window.setTimeout(() => useUpdater.getState().autoCheck(), 1500)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   const songs = useLibrary((s) => s.songs)
   const [scheme, setScheme] = useState<SchemeAnalysis | null>(null)

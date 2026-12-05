@@ -2127,3 +2127,90 @@ input {
 .markbar {
   animation: none !important;
 }
+
+/* ============================================================
+   更新页
+   ============================================================ */
+
+.upd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px 12px;
+  border-bottom: 1px solid var(--glass-line-soft);
+  margin-bottom: 12px;
+}
+.upd-ver { display: flex; align-items: baseline; gap: 9px; }
+.upd-ver__label { font-size: 10px; color: var(--ink-ghost); letter-spacing: 0.06em; }
+.upd-ver b {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  background: linear-gradient(135deg, #fff, #ffb3bd);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.upd-env {
+  font-size: 9.5px;
+  padding: 3px 8px;
+  border-radius: 99px;
+  color: var(--ink-faint);
+  background: rgba(255, 255, 255, 0.06);
+  letter-spacing: 0.04em;
+}
+
+.upd-actions { margin-top: 14px; }
+.upd-last {
+  margin-top: 8px;
+  font-size: 9.5px;
+  color: var(--ink-ghost);
+  text-align: center;
+}
+.upd-error {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: #ffb3bd;
+  background: rgba(255, 77, 94, 0.1);
+}
+
+.upd-found {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+}
+.upd-found__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--ink-dim);
+}
+.upd-found__top b { font-size: 15px; color: #fff; font-weight: 800; }
+.upd-found__date {
+  margin-top: 4px;
+  font-size: 9.5px;
+  color: var(--ink-ghost);
+}
+.upd-found__notes {
+  margin-top: 9px;
+  max-height: 120px;
+  overflow-y: auto;
+  font-size: 10.5px;
+  line-height: 1.7;
+  color: var(--ink-dim);
+  white-space: pre-wrap;
+}
+.upd-found__actions {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.upd-found__actions .set-export { width: 100%; }
