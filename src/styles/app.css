@@ -2214,3 +2214,41 @@ input {
   gap: 6px;
 }
 .upd-found__actions .set-export { width: 100%; }
+
+/* ============================================================
+   快速导出（Rust + ffmpeg）
+   ============================================================ */
+
+.fx {
+  margin: 14px 0 12px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 77, 94, 0.22);
+  background: linear-gradient(150deg, rgba(255, 77, 94, 0.07), rgba(255, 255, 255, 0.02));
+}
+.fx__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--ink-faint);
+}
+.fx__badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #fff;
+  background: linear-gradient(135deg, #ff4d5e, #e00060);
+}
+.fx__note {
+  margin-top: 9px;
+  text-align: center;
+  font-size: 9.5px;
+  color: var(--ink-ghost);
+  letter-spacing: 0.03em;
+}

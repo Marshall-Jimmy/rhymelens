@@ -21,6 +21,13 @@ import {
 import { usePreset } from '../state/preset'
 import { usePlayer } from '../state/player'
 import { APP_VERSION, isDesktop, useUpdater, type UpdateMode } from '../state/updater'
+import {
+  fastCapabilities,
+  fastExport,
+  type FastCapability,
+  type FastCodec,
+  type FastQuality,
+} from '../core/export/fast'
 
 type Tab = 'look' | 'preset' | 'export' | 'update'
 
@@ -207,10 +214,23 @@ export default function EditorPanel({
   const [stillScale, setStillScale] = useState(2)
   const [stillBusy, setStillBusy] = useState(false)
 
+  // 高速导出（Rust + ffmpeg）
+  const [fastCap, setFastCap] = useState<FastCapability | null>(null)
+  const [fastCodec, setFastCodec] = useState<FastCodec>('software')
+  const [fastQuality, setFastQuality] = useState<FastQuality>('balanced')
+  const [fastFps, setFastFps] = useState(30)
+  const [fastSubtitle, setFastSubtitle] = useState(false)
+  const [fastBusy, setFastBusy] = useState(false)
+  const [fastProgress, setFastProgress] = useState<{ ratio: number; message: string } | null>(null)
+
   useEffect(() => {
     setClipStart(0)
     setClipEnd(duration)
   }, [song.id, duration])
+
+  useEffect(() => {
+    fastCapabilities().then(setFastCap)
+  }, [])
 
   useLayoutEffect(() => {
     const place = () => {
@@ -307,6 +327,40 @@ export default function EditorPanel({
       flash(e?.message || '图片导出失败')
     } finally {
       setStillBusy(false)
+    }
+  }
+
+  const doFast = async () => {
+    if (fastBusy) return
+    setFastBusy(true)
+    setFastProgress({ ratio: 0, message: '准备中…' })
+    try {
+      const out = await fastExport({
+        opts: {
+          song,
+          preset,
+          marks,
+          tags: song.lines.map((_, i) => {
+            const tag = scheme?.tags[i]
+            return tag ? `${tag.mod ? tag.mod + ' ' : ''}${tag.label}` : null
+          }),
+          offset: usePlayer.getState().offset,
+          startAt: clipStart,
+          endAt: clipEnd > clipStart ? clipEnd : duration,
+          withAudio,
+        },
+        fps: fastFps,
+        codec: fastCodec,
+        quality: fastQuality,
+        subtitle: fastSubtitle,
+        onProgress: (ratio, message) => setFastProgress({ ratio, message }),
+      })
+      flash(`已导出：${out.split(/[\\/]/).pop()}`)
+    } catch (e: any) {
+      flash(e?.message || '高速导出失败')
+    } finally {
+      setFastBusy(false)
+      setFastProgress(null)
     }
   }
 
@@ -570,23 +624,14 @@ export default function EditorPanel({
         {tab === 'export' && (
           <>
             <div className="set-meta">
-              {preset.stage.width}×{preset.stage.height} · {preset.stage.fps}fps · WebM
+              {preset.stage.width}×{preset.stage.height} · MP4 / WebM
             </div>
+
             <Row label="起点秒">
               <input className="set-num" type="number" min={0} max={duration} step={0.5} value={clipStart} onChange={(e) => setClipStart(Number(e.target.value))} />
             </Row>
             <Row label="终点秒">
               <input className="set-num" type="number" min={0} max={duration} step={0.5} value={clipEnd} onChange={(e) => setClipEnd(Number(e.target.value))} />
-            </Row>
-            <Row label="编码">
-              <select className="set-select" value={codec} onChange={(e) => setCodec(e.target.value as typeof codec)}>
-                <option value="fast">快速（VP8）</option>
-                <option value="balanced">均衡（VP9）</option>
-                <option value="quality">高清（VP9 高码率）</option>
-              </select>
-            </Row>
-            <Row label="录入音频">
-              <input type="checkbox" checked={withAudio} onChange={(e) => setWithAudio(e.target.checked)} />
             </Row>
             <Row label="画布">
               <select
@@ -604,22 +649,72 @@ export default function EditorPanel({
                 <option value="1080x1920">1080 × 1920（竖屏）</option>
               </select>
             </Row>
-            <Row label="帧率">
-              <select className="set-select" value={preset.stage.fps} onChange={(e) => setPath('stage.fps', Number(e.target.value))}>
-                <option value={24}>24 fps</option>
-                <option value={30}>30 fps</option>
-                <option value={60}>60 fps</option>
-              </select>
+            <Row label="录入音频">
+              <input type="checkbox" checked={withAudio} onChange={(e) => setWithAudio(e.target.checked)} />
             </Row>
-            <button className="set-export" onClick={doExport} disabled={progress?.phase === 'recording'}>
-              {progress?.phase === 'recording' ? progress.message : '导出韵脚检查视频'}
-            </button>
-            {progress && (
-              <div className="set-progress"><span style={{ width: `${Math.round(progress.ratio * 100)}%` }} /></div>
-            )}
-            {progress?.phase === 'recording' && (
-              <button className="set-link set-link--center" onClick={() => abortRef.current?.abort()}>取消导出</button>
-            )}
+
+            <div className="fx">
+              <div className="fx__head">
+                <span className="fx__badge">快速</span>
+                <span>离屏渲染 + 本地编码，导出不再等实时时长</span>
+              </div>
+              <Row label="编码">
+                <select className="set-select" value={fastCodec} onChange={(e) => setFastCodec(e.target.value as FastCodec)}>
+                  <option value="software">x264 通用</option>
+                  <option value="hardware" disabled={!fastCap?.nvenc}>
+                    NVIDIA 硬件加速{fastCap?.nvenc ? '' : '（不可用）'}
+                  </option>
+                </select>
+              </Row>
+              <Row label="质量">
+                <select className="set-select" value={fastQuality} onChange={(e) => setFastQuality(e.target.value as FastQuality)}>
+                  <option value="fast">快速</option>
+                  <option value="balanced">均衡</option>
+                  <option value="quality">高清</option>
+                </select>
+              </Row>
+              <Row label="帧率">
+                <select className="set-select" value={fastFps} onChange={(e) => setFastFps(Number(e.target.value))}>
+                  <option value={24}>24 fps</option>
+                  <option value={30}>30 fps</option>
+                  <option value={60}>60 fps</option>
+                </select>
+              </Row>
+              <Row label="字幕轨">
+                <input type="checkbox" checked={fastSubtitle} onChange={(e) => setFastSubtitle(e.target.checked)} />
+              </Row>
+              <button className="set-export" onClick={doFast} disabled={fastBusy || fastCap === null}>
+                {fastBusy ? fastProgress?.message || '导出中…' : fastCap === null ? '仅桌面版可用' : '快速导出 MP4'}
+              </button>
+              {fastProgress && (
+                <div className="set-progress"><span style={{ width: `${Math.round(fastProgress.ratio * 100)}%` }} /></div>
+              )}
+              <div className="fx__note">
+                {fastCap?.available
+                  ? `ffmpeg 已就绪 · ${fastCap.nvenc ? '支持硬件加速' : '软件编码'}`
+                  : '未检测到 ffmpeg，请检查安装包'}
+              </div>
+            </div>
+
+            <Group title="兼容模式（浏览器实时录制）" open={false}>
+              <Row label="编码">
+                <select className="set-select" value={codec} onChange={(e) => setCodec(e.target.value as typeof codec)}>
+                  <option value="fast">快速（VP8）</option>
+                  <option value="balanced">均衡（VP9）</option>
+                  <option value="quality">高清（VP9 高码率）</option>
+                </select>
+              </Row>
+              <button className="set-export set-export--still" onClick={doExport} disabled={progress?.phase === 'recording'}>
+                {progress?.phase === 'recording' ? progress.message : '录制 WebM'}
+              </button>
+              {progress && (
+                <div className="set-progress"><span style={{ width: `${Math.round(progress.ratio * 100)}%` }} /></div>
+              )}
+              {progress?.phase === 'recording' && (
+                <button className="set-link set-link--center" onClick={() => abortRef.current?.abort()}>取消录制</button>
+              )}
+            </Group>
+
             <div className="set-sub">高清图片</div>
             <Row label="倍率">
               <select className="set-select" value={stillScale} onChange={(e) => setStillScale(Number(e.target.value))}>
@@ -631,7 +726,7 @@ export default function EditorPanel({
             <button className="set-export set-export--still" onClick={doStill} disabled={stillBusy}>
               {stillBusy ? '正在生成…' : '导出当前帧 PNG'}
             </button>
-            <div className="set-hint">染色、字体、背景与当前画面一致。实时录制，耗时约等于片段长度。</div>
+            <div className="set-hint">染色、字体、背景与当前画面一致。快速导出为离屏渲染，耗时取决于渲染与编码速度。</div>
           </>
         )}
 

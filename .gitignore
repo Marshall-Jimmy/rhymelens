@@ -72,3 +72,6 @@ cleanup_images_report.txt
 # 素材处理中间产物（体积大、非运行必需）
 /tools/_line_cards/
 /tools/_env.pcm
+
+# 内置 ffmpeg 二进制（62MB，打包时本地生成/放置，不入库）
+/src-tauri/binaries/*.exe

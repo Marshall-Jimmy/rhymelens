@@ -1,0 +1,205 @@
+/**
+ * 高速导出：前端离屏逐帧渲染（不受实时时钟限制），交给 Rust 调 ffmpeg 编码。
+ * 与 MediaRecorder 方案的区别：导出耗时 = 渲染 + 编码，而不是片段时长。
+ */
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { save } from '@tauri-apps/plugin-dialog'
+import { drawFrame, type RenderOpts } from './video'
+import { isDesktop } from '../../state/updater'
+
+export type FastCodec = 'software' | 'hardware'
+export type FastQuality = 'fast' | 'balanced' | 'quality'
+
+export type FastOptions = {
+  opts: RenderOpts
+  fps: number
+  codec: FastCodec
+  quality: FastQuality
+  /** 生成外挂 SRT 字幕轨（可选） */
+  subtitle?: boolean
+  onProgress: (ratio: number, message: string) => void
+}
+
+export type FastCapability = {
+  available: boolean
+  path: string
+  nvenc: boolean
+  qsv: boolean
+  x264: boolean
+}
+
+export async function fastCapabilities(): Promise<FastCapability | null> {
+  if (!isDesktop()) return null
+  try {
+    return await invoke<FastCapability>('fast_export_capabilities')
+  } catch {
+    return null
+  }
+}
+
+function fmtSrt(t: number): string {
+  const ms = Math.max(0, Math.round(t * 1000))
+  const h = String(Math.floor(ms / 3600000)).padStart(2, '0')
+  const m = String(Math.floor((ms % 3600000) / 60000)).padStart(2, '0')
+  const s = String(Math.floor((ms % 60000) / 1000)).padStart(2, '0')
+  const milli = String(ms % 1000).padStart(3, '0')
+  return `${h}:${m}:${s},${milli}`
+}
+
+function buildSrt(opts: RenderOpts): string {
+  const { song, offset } = opts
+  return song.lines
+    .map((line, i) => {
+      const start = line.t + offset
+      const end = i + 1 < song.lines.length ? song.lines[i + 1].t + offset : start + 3
+      return `${i + 1}\n${fmtSrt(start)} --> ${fmtSrt(end)}\n${line.text}\n`
+    })
+    .join('\n')
+}
+
+function toBytes(blob: Blob): Promise<Uint8Array> {
+  return blob.arrayBuffer().then((b) => new Uint8Array(b))
+}
+
+/** 取音频为字节：内置曲目是同源资源，导入曲目走网络 */
+async function audioBytes(url: string): Promise<Uint8Array | null> {
+  try {
+    const res = await fetch(url)
+    if (!res.ok) return null
+    return new Uint8Array(await res.arrayBuffer())
+  } catch {
+    return null
+  }
+}
+
+export async function fastExport({
+  opts,
+  fps,
+  codec,
+  quality,
+  subtitle,
+  onProgress,
+}: FastOptions): Promise<string> {
+  if (!isDesktop()) throw new Error('高速导出仅桌面版可用')
+
+  const W = opts.preset.stage.width
+  const H = opts.preset.stage.height
+  const startAt = opts.startAt ?? 0
+  const endAt = opts.endAt ?? opts.song.duration
+  const total = Math.max(0.1, endAt - startAt)
+  const totalFrames = Math.max(1, Math.ceil(total * fps))
+  const job = `job-${Date.now()}`
+
+  // 1. 建临时目录
+  const dir = await invoke<string>('fast_export_begin', { job })
+
+  // 2. 离屏渲染全部帧：用普通 canvas，但脱离 DOM、不受 rAF 限制
+  const canvas = document.createElement('canvas')
+  canvas.width = W
+  canvas.height = H
+  const ctx = canvas.getContext('2d', { alpha: false })
+  if (!ctx) throw new Error('无法创建离屏画布')
+
+  // 封面预加载一次，避免每帧重复解码
+  const coverSrc = opts.song.cover
+  const cover = await new Promise<HTMLImageElement | null>((resolve) => {
+    if (!coverSrc) return resolve(null)
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => resolve(img)
+    img.onerror = () => resolve(null)
+    img.src = coverSrc
+  })
+
+  onProgress(0, '离屏渲染中…')
+  const BATCH = 12
+  let batch: Uint8Array[] = []
+
+  // 压缩帧到 JPEG：质量按档位，画面仍是同一套 drawFrame
+  const jpegQuality = quality === 'quality' ? 0.9 : quality === 'fast' ? 0.7 : 0.82
+
+  const flush = async (batchStart: number) => {
+    if (!batch.length) return
+    await invoke('fast_export_frames', { dir, start: batchStart, frames: batch })
+    batch = []
+  }
+
+  for (let i = 0; i < totalFrames; i++) {
+    const t = startAt + i / fps
+    drawFrame(ctx, { ...opts, offset: opts.offset }, t, cover)
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', jpegQuality),
+    )
+    if (blob) batch.push(await toBytes(blob))
+
+    if (batch.length >= BATCH) {
+      await flush(i - BATCH + 1)
+      onProgress(((i + 1) / totalFrames) * 0.6, `渲染 ${i + 1}/${totalFrames} 帧`)
+      // 每批让出主线程，保持界面响应
+      await new Promise((r) => setTimeout(r, 0))
+    }
+  }
+  await flush(totalFrames - (batch.length ? batch.length - 1 : 0))
+
+  // 3. 音频与字幕
+  let audioPath: string | null = null
+  if (opts.withAudio !== false) {
+    const url = opts.song.audio
+    const bytes = await audioBytes(url)
+    if (bytes) {
+      audioPath = await invoke<string>('fast_export_write_file', {
+        dir,
+        name: 'audio.mp3',
+        bytes: Array.from(bytes),
+      })
+    }
+  }
+
+  let subtitlePath: string | null = null
+  if (subtitle) {
+    subtitlePath = await invoke<string>('fast_export_write_file', {
+      dir,
+      name: 'lyrics.srt',
+      bytes: Array.from(new TextEncoder().encode(buildSrt(opts))),
+    })
+  }
+
+  // 4. 让用户选输出位置
+  const target = await save({
+    title: '导出韵脚检查视频',
+    defaultPath: `${opts.song.title.replace(/[\\/:*?"<>|]/g, '_')}-韵脚检查.mp4`,
+    filters: [{ name: 'MP4 视频', extensions: ['mp4'] }],
+  })
+  if (!target) {
+    await invoke('fast_export_cleanup', { job }).catch(() => {})
+    throw new Error('已取消导出')
+  }
+
+  // 5. 监听编码进度
+  const unlisten = await listen<{ ratio: number; message: string }>(
+    'fast-export-progress',
+    (e) => onProgress(0.6 + e.payload.ratio * 0.4, e.payload.message),
+  )
+
+  try {
+    const hardware = codec === 'hardware'
+    await invoke<string>('fast_export_encode', {
+      opts: {
+        dir,
+        output: target,
+        fps,
+        totalFrames,
+        hardware,
+        quality,
+        audio: audioPath,
+        subtitle: subtitlePath,
+      },
+    })
+    onProgress(1, '导出完成')
+    return target
+  } finally {
+    unlisten()
+    await invoke('fast_export_cleanup', { job }).catch(() => {})
+  }
+}
