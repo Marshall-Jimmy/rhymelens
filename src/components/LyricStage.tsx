@@ -1,0 +1,351 @@
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react'
+import type { PointerEvent as ReactPointerEvent } from 'react'
+import gsap from 'gsap'
+import type { Mark, RhymeColor, Song } from '../core/lyrics/types'
+import type { LineTag, SchemeAnalysis } from '../core/rhyme/scheme'
+import { composeMarks } from '../core/export/compose'
+import { usePlayer } from '../state/player'
+import { seekTo } from '../state/wave'
+import { usePreset } from '../state/preset'
+import { eraseChar, paintChar, useAnnotations } from '../state/annotations'
+import MarkToolbar from './MarkToolbar'
+
+const staticMode = () =>
+  typeof location !== 'undefined' && location.search.includes('static')
+
+/** 二分找当前行。zustand selector 用它把 20Hz 的 time 更新压成「只在换句时变」的 idx */
+function lineIndexAt(times: number[], t: number): number {
+  if (!times.length) return 0
+  let lo = 0
+  let hi = times.length - 1
+  let hit = 0
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (times[mid] <= t) {
+      hit = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return t < times[0] ? 0 : hit
+}
+
+function LineText({ text, marks, editMode }: { text: string; marks: Mark[]; editMode: boolean }) {
+  const colorAt = useMemo(() => {
+    const m = new Map<number, { c: RhymeColor; near?: boolean }>()
+    for (const mk of marks) {
+      const n = mk.len || 1
+      for (let i = 0; i < n; i++) m.set(mk.at + i, { c: mk.color, near: mk.near })
+    }
+    return m
+  }, [marks])
+
+  if (marks.length === 0 && !editMode) return <>{text}</>
+
+  return (
+    <>
+      {[...text].map((ch, i) => {
+        const hit = colorAt.get(i)
+        return (
+          <span key={i} className="ch" data-char={i}>
+            <span
+              className={hit ? 'rh' : undefined}
+              data-c={hit?.c}
+              data-near={hit?.near ? 'true' : undefined}
+            >
+              {ch}
+            </span>
+          </span>
+        )
+      })}
+    </>
+  )
+}
+
+type RowProps = {
+  index: number
+  text: string
+  marks: Mark[]
+  tag: LineTag | null
+  state: 'past' | 'now' | 'future'
+  onSeek: (t: number) => void
+  t: number
+  editMode: boolean
+  lineHeight: number
+}
+
+/** 单行歌词。memo 是关键：时间轴每 50ms 推一次，不 memo 会一秒重排上千个 span。 */
+const Row = memo(
+  function Row({ index, text, marks, tag, state, onSeek, t, editMode, lineHeight }: RowProps) {
+    return (
+      <div
+        className="lyric-line"
+        data-line={index}
+        data-state={state}
+        style={{ ['--line-h' as string]: `${lineHeight}px` }}
+        onClick={() => !editMode && onSeek(t)}
+        role="button"
+        tabIndex={-1}
+      >
+        <span className="lyric-line__text">
+          <LineText text={text} marks={marks} editMode={editMode} />
+        </span>
+        {tag && (
+          <span
+            className="lyric-line__tag"
+            data-near={tag.near ? 'true' : undefined}
+            style={{ color: `var(--c-${tag.color})` }}
+          >
+            {tag.mod && <em>{tag.mod}</em>}
+            {tag.label}
+          </span>
+        )}
+      </div>
+    )
+  },
+  (a, b) =>
+    a.text === b.text &&
+    a.marks === b.marks &&
+    a.tag === b.tag &&
+    a.state === b.state &&
+    a.t === b.t &&
+    a.editMode === b.editMode &&
+    a.lineHeight === b.lineHeight,
+)
+
+export default function LyricStage({ song, scheme }: { song: Song; scheme: SchemeAnalysis | null }) {
+  // 只订阅派生出的行号：time 每 50ms 变一次，但 idx 平均几秒才变一次
+  const times = useMemo(() => song.lines.map((l) => l.t), [song])
+  const idx = usePlayer((s) => lineIndexAt(times, s.time - s.offset + 0.04))
+  const trackRef = useRef<HTMLDivElement>(null)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const lastIdx = useRef(-1)
+  const preset = usePreset((s) => s.preset)
+  const editMode = usePreset((s) => s.editMode)
+  const setEditMode = usePreset((s) => s.setEditMode)
+  const overrides = useAnnotations((s) => s.overrides)
+  const brush = useAnnotations((s) => s.brush)
+  const brushNear = useAnnotations((s) => s.brushNear)
+  const eraser = useAnnotations((s) => s.eraser)
+  const setLineMarks = useAnnotations((s) => s.setLineMarks)
+  const selectLine = useAnnotations((s) => s.selectLine)
+  const selectedLine = useAnnotations((s) => s.selectedLine)
+
+  const lineMarks = useMemo(
+    () => composeMarks(song, scheme, overrides),
+    [song, scheme, overrides],
+  )
+
+  const lineHeight = preset.font.lineHeight
+
+  const onSeek = useCallback((t: number) => {
+    const at = t + usePlayer.getState().offset + 0.02
+    if (!seekTo(at)) usePlayer.setState({ time: at })
+  }, [])
+
+  // 标注：在歌词上直接点字 / 拖过连续的字。同色再点一次即取消。
+  const painting = useRef(false)
+  const touched = useRef(new Set<string>())
+
+  const applyPaint = useCallback(
+    (line: number, char: number) => {
+      if (line < 0 || char < 0) return
+      const key = `${line}:${char}`
+      if (painting.current) {
+        if (touched.current.has(key)) return
+        touched.current.add(key)
+      }
+      selectLine(line)
+      const cur = lineMarks[line] || []
+      const hit = cur.find((m) => char >= m.at && char < m.at + m.len)
+      const same = hit && hit.color === brush && !!hit.near === brushNear
+      const next = eraser || same ? eraseChar(cur, char) : paintChar(cur, char, brush, brushNear)
+      setLineMarks(song.id, line, next)
+    },
+    [lineMarks, eraser, brush, brushNear, song.id, setLineMarks, selectLine],
+  )
+
+  const hitChar = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement
+    const ch = target.closest<HTMLElement>('[data-char]')
+    const row = target.closest<HTMLElement>('[data-line]')
+    if (!ch || !row) return null
+    return { line: Number(row.dataset.line), char: Number(ch.dataset.char) }
+  }
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!editMode || e.button !== 0) return
+    const hit = hitChar(e)
+    if (!hit) return
+    e.preventDefault()
+    painting.current = true
+    touched.current.clear()
+    applyPaint(hit.line, hit.char)
+  }
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!editMode || !painting.current || e.buttons !== 1) return
+    const hit = hitChar(e)
+    if (hit) applyPaint(hit.line, hit.char)
+  }
+
+  useEffect(() => {
+    const stop = () => {
+      painting.current = false
+      touched.current.clear()
+    }
+    window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
+    return () => {
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
+    }
+  }, [])
+
+  // 滚动跟随：quickTo 复用同一个 tween，避免每次换句都新建实例
+  const yToRef = useRef<ReturnType<typeof gsap.quickTo> | null>(null)
+  // 曲目变了要重新绑定目标元素
+  useEffect(() => {
+    yToRef.current?.tween.kill()
+    yToRef.current = null
+  }, [song.id])
+  useEffect(() => {
+    const el = trackRef.current
+    const wrap = wrapRef.current
+    if (!el || !wrap) return
+    const y = wrap.clientHeight * 0.38 - idx * lineHeight - lineHeight / 2
+    if (staticMode()) {
+      gsap.set(el, { y })
+      return
+    }
+    if (!yToRef.current) {
+      yToRef.current = gsap.quickTo(el, 'y', { duration: 0.72, ease: 'power3.out' })
+    }
+    yToRef.current(y)
+  }, [idx, song.id, lineHeight])
+  useEffect(() => () => { yToRef.current?.tween.kill() }, [])
+
+  // 窗口尺寸变化后重新对齐
+  useEffect(() => {
+    const wrap = wrapRef.current
+    const el = trackRef.current
+    if (!wrap || !el) return
+    const ro = new ResizeObserver(() => {
+      const y = wrap.clientHeight * 0.38 - lastIdx.current * lineHeight - lineHeight / 2
+      gsap.set(el, { y })
+    })
+    ro.observe(wrap)
+    return () => ro.disconnect()
+  }, [lineHeight])
+
+  // 新句进场：逐字浮现，押韵字延迟点亮
+  useEffect(() => {
+    const track = trackRef.current
+    if (!track || staticMode()) return
+    const line = track.children[idx] as HTMLElement | undefined
+    if (!line) return
+
+    const prev = lastIdx.current
+    lastIdx.current = idx
+    if (prev === -1) return
+
+    const jumped = Math.abs(idx - prev) > 1
+    const chars = line.querySelectorAll<HTMLElement>('.ch')
+    const rhs = line.querySelectorAll<HTMLElement>('.rh')
+
+    if (chars.length && !jumped && preset.rhyme.pop) {
+      gsap.fromTo(
+        chars,
+        { opacity: 0, y: 10 },
+        { opacity: 1, y: 0, duration: 0.4, stagger: 0.014, ease: 'power2.out', overwrite: true },
+      )
+    }
+
+    if (rhs.length && !jumped && preset.rhyme.pop) {
+      const colors = Array.from(rhs).map((el) => getComputedStyle(el).color)
+      gsap.fromTo(
+        rhs,
+        { color: 'rgba(240,244,252,0.85)' },
+        {
+          color: (i: number) => colors[i] ?? '#fff',
+          duration: 0.45,
+          delay: 0.16,
+          stagger: 0.05,
+          ease: 'power2.out',
+          clearProps: 'color',
+        },
+      )
+    }
+  }, [idx, song.id, preset.rhyme.pop])
+
+  useEffect(() => {
+    lastIdx.current = -1
+  }, [song.id])
+
+  useEffect(() => {
+    const el = trackRef.current
+    if (!el || staticMode()) return
+    gsap.fromTo(el, { opacity: 0 }, { opacity: 1, duration: 0.5, ease: 'power2.out' })
+  }, [song.id])
+
+  const rows = song.lines.map((l, i) => (
+    <Row
+      key={l.id}
+      index={i}
+      text={l.text}
+      marks={lineMarks[i]}
+      tag={scheme?.tags[i] ?? null}
+      state={i === idx ? 'now' : i < idx ? 'past' : 'future'}
+      onSeek={onSeek}
+      t={l.t}
+      editMode={editMode}
+      lineHeight={lineHeight}
+    />
+  ))
+
+  return (
+    <section
+      className="lyric-stage glass"
+      data-style={preset.lyric.style}
+      data-align={preset.lyric.align}
+      data-edit={editMode ? 'true' : undefined}
+    >
+      {preset.lyric.showWatermark && (
+        <div className="stage-wm" aria-hidden>
+          <span className="stage-wm__title">{song.title}</span>
+          <span className="stage-wm__artist">{song.artist}</span>
+        </div>
+      )}
+      {preset.bg.mode === 'cover' && preset.bg.showCover && song.id.startsWith('ne-') && song.cover && (
+        <div className="stage-art" aria-hidden>
+          <img src={song.cover} alt="" draggable={false} />
+        </div>
+      )}
+      <div className="lyric-stage__inner" ref={wrapRef}>
+        {song.lines.length === 0 ? (
+          <div className="lyric-empty">
+            <span>这首歌没有歌词</span>
+            <span className="lyric-empty__sub">换个曲目，或导入带 LRC 的歌</span>
+          </div>
+        ) : (
+          <div
+            className="lyric-track"
+            ref={trackRef}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+          >
+            {rows}
+          </div>
+        )}
+      </div>
+      {editMode && (
+        <MarkToolbar
+          song={song}
+          line={selectedLine}
+          onDone={() => setEditMode(false)}
+        />
+      )}
+    </section>
+  )
+}

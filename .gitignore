@@ -1,0 +1,74 @@
+# 第三方参考仓库，各自带 .git，不纳入本仓管理
+/ref/
+
+# Node
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+
+# Rust / Tauri
+src-tauri/target/
+target/
+Cargo.lock.bak
+
+# 素材处理中间产物
+tools/_lines/
+tools/_tree*.json
+tools/_records.json
+tools/_fetch.py
+tools/_dl*.py
+shot*.png
+crop*.png
+dom*.html
+
+# 编辑器与系统
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# 日志与临时
+*.log
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 本地语音对齐工具（源码 + 模型，不入库）
+/tools/whisper/
+
+# 调试截图与临时数据（根目录）
+/*.png
+/*.html
+/lrc1.json
+/tmp_en.mjs
+/tools/_*.json
+/tools/_align_tmp/
+/tools/_w_tmp/
+/tools/_align_tmp/
+/tools/_rows*.json
+/tools/_dips*.json
+*.tsbuildinfo
+
+# 词典源文件（3.5MB）与临时测试产物
+/tools/dict/
+/tools/_scheme_bundle.mjs
+/tools/_scheme_entry.ts
+/tools/_vowels*
+
+/tools/_t.*
+
+/tools/_3977_repainted.txt
+/tools/_cmp_*.mjs
+/tools/_cmp_entry.ts
+
+# 打包产物（走 GitHub Releases 分发）
+/releases/
+# 图片清理报告（一次性）
+cleanup_images_report.txt
+
+# 素材处理中间产物（体积大、非运行必需）
+/tools/_line_cards/
+/tools/_env.pcm

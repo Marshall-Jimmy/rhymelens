@@ -1,0 +1,560 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { Song } from '../core/lyrics/types'
+import type { SchemeAnalysis } from '../core/rhyme/scheme'
+import { FONT_PRESETS, COLOR_LABELS, colorEntries } from '../core/preset/types'
+import { builtinPresets } from '../core/preset/defaults'
+import {
+  decodePreset,
+  encodePreset,
+  presetFromJson,
+  presetToJson,
+} from '../core/preset/codec'
+import { composeMarks } from '../core/export/compose'
+import {
+  canExport,
+  downloadBlob,
+  exportVideo,
+  renderStill,
+  type ExportProgress,
+} from '../core/export/video'
+import { usePreset } from '../state/preset'
+import { usePlayer } from '../state/player'
+
+type Tab = 'look' | 'preset' | 'export'
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="set-row">
+      <span className="set-row__label">{label}</span>
+      <span className="set-row__control">{children}</span>
+    </label>
+  )
+}
+
+function Slider({
+  value, min, max, step = 1, onChange, suffix = '',
+}: {
+  value: number
+  min: number
+  max: number
+  step?: number
+  onChange: (v: number) => void
+  suffix?: string
+}) {
+  return (
+    <span className="set-slider">
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+      <span className="set-slider__val">
+        {Number.isInteger(value) ? value : value.toFixed(2)}{suffix}
+      </span>
+    </span>
+  )
+}
+
+function ColorInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <span className="set-color">
+      <input
+        type="color"
+        value={/^#[0-9a-f]{6}$/i.test(value) ? value : '#ffffff'}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <input className="set-color__text" value={value} onChange={(e) => onChange(e.target.value)} />
+    </span>
+  )
+}
+
+function Group({ title, children, open = true }: { title: string; children: React.ReactNode; open?: boolean }) {
+  return (
+    <details className="set-group" open={open}>
+      <summary className="set-group__head">
+        {title}
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <path d="M2 4l3 3 3-3" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </summary>
+      <div className="set-group__body">{children}</div>
+    </details>
+  )
+}
+
+/** 顶栏「编辑」的小弹层：外观 / 预设 / 导出 */
+export default function EditorPanel({
+  song,
+  scheme,
+  anchor,
+  onClose,
+}: {
+  song: Song
+  scheme: SchemeAnalysis | null
+  anchor: HTMLElement | null
+  onClose: () => void
+}) {
+  const [tab, setTab] = useState<Tab>('look')
+  const preset = usePreset((s) => s.preset)
+  const setPath = usePreset((s) => s.setPath)
+  const replace = usePreset((s) => s.replace)
+  const reset = usePreset((s) => s.reset)
+  const slots = usePreset((s) => s.slots)
+  const saveSlot = usePreset((s) => s.saveSlot)
+  const removeSlot = usePreset((s) => s.removeSlot)
+  const applySlot = usePreset((s) => s.applySlot)
+
+  const [shareCode, setShareCode] = useState('')
+  const [notice, setNotice] = useState('')
+  const [progress, setProgress] = useState<ExportProgress | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+
+  const marks = useMemo(() => composeMarks(song, scheme), [song, scheme])
+  const duration = usePlayer((s) => s.duration) || song.duration
+  const [clipStart, setClipStart] = useState(0)
+  const [clipEnd, setClipEnd] = useState(0)
+  const [codec, setCodec] = useState<'balanced' | 'fast' | 'quality'>('balanced')
+  const [withAudio, setWithAudio] = useState(true)
+  const [stillScale, setStillScale] = useState(2)
+  const [stillBusy, setStillBusy] = useState(false)
+
+  useEffect(() => {
+    setClipStart(0)
+    setClipEnd(duration)
+  }, [song.id, duration])
+
+  useLayoutEffect(() => {
+    const place = () => {
+      if (!anchor) return
+      const r = anchor.getBoundingClientRect()
+      const width = Math.min(392, window.innerWidth - 32)
+      setPos({
+        top: Math.round(r.bottom + 10),
+        left: Math.round(Math.max(16, Math.min(r.right - width, window.innerWidth - width - 16))),
+      })
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [anchor])
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node
+      if (boxRef.current?.contains(t) || anchor?.contains(t)) return
+      onClose()
+    }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    document.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [anchor, onClose])
+
+  const flash = (msg: string) => {
+    setNotice(msg)
+    window.setTimeout(() => setNotice((n) => (n === msg ? '' : n)), 2400)
+  }
+
+  const doExport = async () => {
+    if (progress?.phase === 'recording') return
+    const check = canExport()
+    if (!check.ok) { flash(check.reason); return }
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    try {
+      const blob = await exportVideo(
+        {
+          song,
+          preset,
+          marks,
+          tags: song.lines.map((_, i) => {
+            const tag = scheme?.tags[i]
+            return tag ? `${tag.mod ? tag.mod + ' ' : ''}${tag.label}` : null
+          }),
+          offset: usePlayer.getState().offset,
+          startAt: clipStart,
+          endAt: clipEnd > clipStart ? clipEnd : duration,
+          codec,
+          withAudio,
+        },
+        setProgress,
+        ctl.signal,
+      )
+      downloadBlob(blob, `${song.title.replace(/[\\/:*?"<>|]/g, '_')}-韵脚检查.webm`)
+      flash('视频已导出到下载目录')
+    } catch (e: any) {
+      flash(e?.message || '导出失败')
+      setProgress(null)
+    } finally {
+      abortRef.current = null
+    }
+  }
+
+  const doStill = async () => {
+    if (stillBusy) return
+    setStillBusy(true)
+    try {
+      const blob = await renderStill(
+        {
+          song,
+          preset,
+          marks,
+          tags: song.lines.map((_, i) => {
+            const tag = scheme?.tags[i]
+            return tag ? `${tag.mod ? tag.mod + ' ' : ''}${tag.label}` : null
+          }),
+          offset: usePlayer.getState().offset,
+        },
+        usePlayer.getState().time,
+        stillScale,
+      )
+      const safe = song.title.replace(/[\\/:*?"<>|]/g, '_')
+      downloadBlob(blob, `${safe}-韵脚检查@${stillScale}x.png`)
+      flash('高清图片已导出到下载目录')
+    } catch (e: any) {
+      flash(e?.message || '图片导出失败')
+    } finally {
+      setStillBusy(false)
+    }
+  }
+
+  const copyCode = async () => {
+    const code = encodePreset(preset)
+    setShareCode(code)
+    try {
+      await navigator.clipboard.writeText(code)
+      flash('分享码已复制')
+    } catch {
+      flash('分享码已生成，请手动复制')
+    }
+  }
+
+  const applyCode = () => {
+    try {
+      replace(decodePreset(shareCode))
+      flash('预设已应用')
+    } catch (e: any) {
+      flash(e?.message || '分享码无效')
+    }
+  }
+
+  const importFile = async (file?: File) => {
+    if (!file) return
+    try {
+      const text = await file.text()
+      replace(presetFromJson(text.trim().startsWith('{') ? JSON.parse(text) : text))
+      flash('预设文件已导入')
+    } catch (e: any) {
+      flash(e?.message || '文件无法识别')
+    }
+  }
+
+  const exportFile = () => {
+    const blob = new Blob([JSON.stringify(presetToJson(preset), null, 2)], { type: 'application/json' })
+    downloadBlob(blob, `${preset.name || '预设'}.json`)
+  }
+
+  const palette = colorEntries(preset.rhyme.palette)
+  const TABS: { id: Tab; label: string }[] = [
+    { id: 'look', label: '外观' },
+    { id: 'preset', label: '预设' },
+    { id: 'export', label: '导出' },
+  ]
+
+  return createPortal(
+    <div
+      ref={boxRef}
+      className="set-pop glass"
+      role="dialog"
+      aria-label="编辑设置"
+      style={pos ? { top: pos.top, left: pos.left } : { visibility: 'hidden' }}
+    >
+      <nav className="set-tabs">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            className="set-tab"
+            data-on={tab === t.id}
+            onClick={() => setTab(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+        <button className="set-close" onClick={onClose} aria-label="关闭">×</button>
+      </nav>
+
+      <div className="set-body">
+        {tab === 'look' && (
+          <>
+            <Group title="背景">
+              <Row label="类型">
+                <select className="set-select" value={preset.bg.mode} onChange={(e) => setPath('bg.mode', e.target.value)}>
+                  <option value="cover">歌曲封面</option>
+                  <option value="black">纯黑</option>
+                  <option value="solid">纯色</option>
+                  <option value="gradient">渐变</option>
+                  <option value="random">随机取色</option>
+                </select>
+              </Row>
+              {preset.bg.mode === 'solid' && (
+                <Row label="颜色">
+                  <ColorInput value={preset.bg.color} onChange={(v) => setPath('bg.color', v)} />
+                </Row>
+              )}
+              {(preset.bg.mode === 'gradient' || preset.bg.mode === 'random') &&
+                preset.bg.colors.map((c, i) => (
+                  <Row key={i} label={`配色 ${i + 1}`}>
+                    <ColorInput
+                      value={c}
+                      onChange={(v) => {
+                        const next = preset.bg.colors.slice()
+                        next[i] = v
+                        setPath('bg.colors', next)
+                      }}
+                    />
+                  </Row>
+                ))}
+              <Row label="模糊">
+                <Slider value={preset.bg.blur} min={0} max={160} onChange={(v) => setPath('bg.blur', v)} suffix="px" />
+              </Row>
+              <Row label="压暗">
+                <Slider value={preset.bg.dim} min={0} max={1} step={0.02} onChange={(v) => setPath('bg.dim', v)} />
+              </Row>
+              <Row label="光晕">
+                <input type="checkbox" checked={preset.bg.glow} onChange={(e) => setPath('bg.glow', e.target.checked)} />
+              </Row>
+              <Row label="颗粒">
+                <input type="checkbox" checked={preset.bg.grain} onChange={(e) => setPath('bg.grain', e.target.checked)} />
+              </Row>
+              <Row label="封面方图">
+                <input type="checkbox" checked={preset.bg.showCover} onChange={(e) => setPath('bg.showCover', e.target.checked)} />
+              </Row>
+            </Group>
+
+            <Group title="字体" open={false}>
+              <Row label="字体">
+                <select className="set-select" value={preset.font.family} onChange={(e) => setPath('font.family', e.target.value)}>
+                  {FONT_PRESETS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                </select>
+              </Row>
+              <Row label="字重">
+                <select className="set-select" value={preset.font.weight} onChange={(e) => setPath('font.weight', Number(e.target.value))}>
+                  <option value={400}>常规</option>
+                  <option value={500}>中等</option>
+                  <option value={700}>粗体</option>
+                  <option value={900}>特粗</option>
+                </select>
+              </Row>
+              <Row label="字号">
+                <Slider value={preset.font.size} min={20} max={72} onChange={(v) => setPath('font.size', v)} suffix="px" />
+              </Row>
+              <Row label="行距">
+                <Slider value={preset.font.lineHeight} min={48} max={140} onChange={(v) => setPath('font.lineHeight', v)} suffix="px" />
+              </Row>
+              <Row label="字间距">
+                <Slider value={preset.font.letterSpacing} min={-0.05} max={0.2} step={0.005} onChange={(v) => setPath('font.letterSpacing', v)} />
+              </Row>
+            </Group>
+
+            <Group title="歌词">
+              <Row label="样式">
+                <select className="set-select" value={preset.lyric.style} onChange={(e) => setPath('lyric.style', e.target.value)}>
+                  <option value="solid">实心</option>
+                  <option value="outline">描边</option>
+                  <option value="neon">霓虹</option>
+                  <option value="shadow">投影</option>
+                </select>
+              </Row>
+              <Row label="对齐">
+                <select className="set-select" value={preset.lyric.align} onChange={(e) => setPath('lyric.align', e.target.value)}>
+                  <option value="left">左</option>
+                  <option value="center">中</option>
+                  <option value="right">右</option>
+                </select>
+              </Row>
+              <Row label="当前行">
+                <ColorInput value={preset.lyric.nowColor} onChange={(v) => setPath('lyric.nowColor', v)} />
+              </Row>
+              <Row label="过去行">
+                <ColorInput value={preset.lyric.pastColor} onChange={(v) => setPath('lyric.pastColor', v)} />
+              </Row>
+              <Row label="未来行">
+                <ColorInput value={preset.lyric.futureColor} onChange={(v) => setPath('lyric.futureColor', v)} />
+              </Row>
+              <Row label="放大">
+                <Slider value={preset.lyric.activeScale} min={1} max={1.3} step={0.005} onChange={(v) => setPath('lyric.activeScale', v)} />
+              </Row>
+              <Row label="光晕">
+                <Slider value={preset.lyric.activeGlow} min={0} max={90} onChange={(v) => setPath('lyric.activeGlow', v)} suffix="px" />
+              </Row>
+              <Row label="其他行">
+                <Slider value={preset.lyric.dimOpacity} min={0.1} max={1} step={0.02} onChange={(v) => setPath('lyric.dimOpacity', v)} />
+              </Row>
+              <Row label="上下淡出">
+                <input type="checkbox" checked={preset.lyric.mask} onChange={(e) => setPath('lyric.mask', e.target.checked)} />
+              </Row>
+              <Row label="韵脚标签">
+                <input type="checkbox" checked={preset.lyric.showTag} onChange={(e) => setPath('lyric.showTag', e.target.checked)} />
+              </Row>
+              <Row label="曲名水印">
+                <input type="checkbox" checked={preset.lyric.showWatermark} onChange={(e) => setPath('lyric.showWatermark', e.target.checked)} />
+              </Row>
+            </Group>
+
+            <Group title="韵色" open={false}>
+              <div className="set-palette">
+                {palette.map((c) => (
+                  <Row key={c.key} label={c.label}>
+                    <ColorInput value={c.value} onChange={(v) => setPath(`rhyme.palette.${c.key}`, v)} />
+                  </Row>
+                ))}
+              </div>
+              <Row label="押韵字光晕">
+                <Slider value={preset.rhyme.glow} min={0} max={40} onChange={(v) => setPath('rhyme.glow', v)} suffix="px" />
+              </Row>
+              <Row label="斜韵虚线">
+                <input type="checkbox" checked={preset.rhyme.nearUnderline} onChange={(e) => setPath('rhyme.nearUnderline', e.target.checked)} />
+              </Row>
+              <Row label="点亮动画">
+                <input type="checkbox" checked={preset.rhyme.pop} onChange={(e) => setPath('rhyme.pop', e.target.checked)} />
+              </Row>
+            </Group>
+          </>
+        )}
+
+        {tab === 'preset' && (
+          <>
+            <Row label="名称">
+              <input className="set-text" value={preset.name} onChange={(e) => setPath('name', e.target.value)} />
+            </Row>
+            <div className="set-sub">内置样式</div>
+            <div className="set-presets">
+              {builtinPresets().map((p, i) => (
+                <button key={i} className="set-preset" onClick={() => replace(p)}>
+                  <span
+                    className="set-preset__dot"
+                    style={{
+                      background: p.bg.mode === 'black'
+                        ? '#000'
+                        : `linear-gradient(135deg, ${p.bg.colors[0] || '#333'}, ${p.bg.colors[1] || p.bg.colors[0] || '#666'})`,
+                    }}
+                  />
+                  {p.name}
+                </button>
+              ))}
+            </div>
+
+            <div className="set-sub">
+              我的预设
+              <button className="set-link" onClick={() => saveSlot()}>＋ 保存当前</button>
+            </div>
+            {slots.length === 0 && <div className="set-empty">还没有保存的预设</div>}
+            {slots.map((p, i) => (
+              <div key={i} className="set-slot">
+                <button onClick={() => applySlot(i)}>{p.name || `预设 ${i + 1}`}</button>
+                <button className="set-slot__x" onClick={() => removeSlot(i)} aria-label="删除">×</button>
+              </div>
+            ))}
+
+            <div className="set-sub">分享码</div>
+            <input
+              className="set-text set-text--wide"
+              placeholder="粘贴 RL1. 开头的分享码"
+              value={shareCode}
+              onChange={(e) => setShareCode(e.target.value)}
+            />
+            <div className="set-actions">
+              <button onClick={copyCode}>复制当前</button>
+              <button onClick={applyCode}>应用</button>
+              <button onClick={exportFile}>导出 JSON</button>
+              <button onClick={() => fileRef.current?.click()}>导入 JSON</button>
+              <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => importFile(e.target.files?.[0])} />
+            </div>
+            <button className="set-reset" onClick={reset}>恢复默认样式</button>
+          </>
+        )}
+
+        {tab === 'export' && (
+          <>
+            <div className="set-meta">
+              {preset.stage.width}×{preset.stage.height} · {preset.stage.fps}fps · WebM
+            </div>
+            <Row label="起点秒">
+              <input className="set-num" type="number" min={0} max={duration} step={0.5} value={clipStart} onChange={(e) => setClipStart(Number(e.target.value))} />
+            </Row>
+            <Row label="终点秒">
+              <input className="set-num" type="number" min={0} max={duration} step={0.5} value={clipEnd} onChange={(e) => setClipEnd(Number(e.target.value))} />
+            </Row>
+            <Row label="编码">
+              <select className="set-select" value={codec} onChange={(e) => setCodec(e.target.value as typeof codec)}>
+                <option value="fast">快速（VP8）</option>
+                <option value="balanced">均衡（VP9）</option>
+                <option value="quality">高清（VP9 高码率）</option>
+              </select>
+            </Row>
+            <Row label="录入音频">
+              <input type="checkbox" checked={withAudio} onChange={(e) => setWithAudio(e.target.checked)} />
+            </Row>
+            <Row label="画布">
+              <select
+                className="set-select"
+                value={`${preset.stage.width}x${preset.stage.height}`}
+                onChange={(e) => {
+                  const [w, h] = e.target.value.split('x').map(Number)
+                  setPath('stage.width', w)
+                  setPath('stage.height', h)
+                }}
+              >
+                <option value="1280x720">1280 × 720</option>
+                <option value="1920x1080">1920 × 1080</option>
+                <option value="1080x1080">1080 × 1080</option>
+                <option value="1080x1920">1080 × 1920（竖屏）</option>
+              </select>
+            </Row>
+            <Row label="帧率">
+              <select className="set-select" value={preset.stage.fps} onChange={(e) => setPath('stage.fps', Number(e.target.value))}>
+                <option value={24}>24 fps</option>
+                <option value={30}>30 fps</option>
+                <option value={60}>60 fps</option>
+              </select>
+            </Row>
+            <button className="set-export" onClick={doExport} disabled={progress?.phase === 'recording'}>
+              {progress?.phase === 'recording' ? progress.message : '导出韵脚检查视频'}
+            </button>
+            {progress && (
+              <div className="set-progress"><span style={{ width: `${Math.round(progress.ratio * 100)}%` }} /></div>
+            )}
+            {progress?.phase === 'recording' && (
+              <button className="set-link set-link--center" onClick={() => abortRef.current?.abort()}>取消导出</button>
+            )}
+            <div className="set-sub">高清图片</div>
+            <Row label="倍率">
+              <select className="set-select" value={stillScale} onChange={(e) => setStillScale(Number(e.target.value))}>
+                <option value={2}>2× · {preset.stage.width * 2}×{preset.stage.height * 2}</option>
+                <option value={3}>3× · {preset.stage.width * 3}×{preset.stage.height * 3}</option>
+                <option value={4}>4× · {preset.stage.width * 4}×{preset.stage.height * 4}</option>
+              </select>
+            </Row>
+            <button className="set-export set-export--still" onClick={doStill} disabled={stillBusy}>
+              {stillBusy ? '正在生成…' : '导出当前帧 PNG'}
+            </button>
+            <div className="set-hint">染色、字体、背景与当前画面一致。实时录制，耗时约等于片段长度。</div>
+          </>
+        )}
+      </div>
+
+      {notice && <div className="set-notice">{notice}</div>}
+    </div>,
+    document.body,
+  )
+}

@@ -1,0 +1,151 @@
+import type { LyricLine, Song } from '../lyrics/types'
+import { parseLrc } from './lrc'
+
+const API = '/ne'
+
+/** 桌面端（tauri://）没有本地服务，只能退回直连；浏览器端一律走同源转发 */
+const isDesktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+
+export const isVip = (fee?: number) => fee === 1 || fee === 4
+
+export type NeTrack = {
+  id: number
+  name: string
+  artist: string
+  duration: number
+  album?: string
+  cover?: string
+  fee?: number
+}
+
+export type NePlaylist = {
+  id: string
+  name: string
+  cover?: string
+  description?: string
+  tracks: NeTrack[]
+}
+
+/** 图片加尺寸参数，封面从几百 KB 降到几十 KB */
+function sized(url?: string, size = 400) {
+  if (!url) return undefined
+  return url.startsWith('http') ? `${url}?param=${size}y${size}` : url
+}
+
+function toTrack(t: any): NeTrack | null {
+  if (!t?.id) return null
+  return {
+    id: t.id,
+    name: t.name || '未命名',
+    artist: (t.ar || []).map((a: any) => a.name).filter(Boolean).join(' / ') || '未知',
+    duration: Math.round((t.dt || 0) / 1000),
+    album: t.al?.name,
+    cover: sized(t.al?.picUrl, 200),
+    fee: t.fee,
+  }
+}
+
+/**
+ * 歌单详情接口只带回前几首完整曲目，其余只有 trackIds。
+ * 按 id 分批（每批 100 首）向 /api/v3/song/detail 换详情，保证整歌单都能列出。
+ */
+async function fetchTrackDetails(ids: number[]): Promise<NeTrack[]> {
+  const out: NeTrack[] = []
+  for (let i = 0; i < ids.length; i += 100) {
+    const batch = ids.slice(i, i + 100)
+    if (!batch.length) continue
+    try {
+      const r = await fetch(`${API}/api/v3/song/detail`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'c=' + encodeURIComponent(JSON.stringify(batch.map((id) => ({ id })))),
+      })
+      if (!r.ok) continue
+      const j = await r.json()
+      for (const song of j?.songs || []) {
+        const t = toTrack(song)
+        if (t) out.push(t)
+      }
+    } catch {
+      // 单批失败不拖垮整个歌单
+    }
+  }
+  return out
+}
+
+export async function fetchPlaylist(id: string): Promise<NePlaylist> {
+  const r = await fetch(`${API}/api/v6/playlist/detail?id=${encodeURIComponent(id)}`)
+  if (!r.ok) throw new Error(`歌单请求失败（HTTP ${r.status}）`)
+  const j = await r.json()
+  if (j?.code && j.code !== 200) throw new Error(j.message || `接口返回 ${j.code}`)
+  const pl = j.playlist
+  if (!pl) throw new Error('没有拿到歌单，确认一下 ID 或链接是否完整')
+
+  let tracks: NeTrack[] = (pl.tracks || []).map(toTrack).filter(Boolean)
+  const trackIds: number[] = (pl.trackIds || []).map((x: any) => Number(x.id)).filter(Boolean)
+
+  // 详情数量明显少于 trackIds 时才补拉，避免多一次请求
+  if (trackIds.length > tracks.length) {
+    const detailed = await fetchTrackDetails(trackIds)
+    if (detailed.length) {
+      // 按 trackIds 原序排列，保留歌单顺序
+      const byId = new Map(detailed.map((t) => [t.id, t]))
+      tracks = trackIds.map((tid) => byId.get(tid)).filter((t): t is NeTrack => !!t)
+    }
+  }
+
+  if (!tracks.length) throw new Error('这个歌单没有可读取的曲目，或已被设为私密')
+
+  return {
+    id: String(pl.id),
+    name: pl.name || '未命名歌单',
+    cover: sized(pl.coverImgUrl, 400),
+    description: pl.description?.trim() || undefined,
+    tracks,
+  }
+}
+
+export async function fetchLyric(
+  songId: number,
+): Promise<{ lrc: string; translated: string }> {
+  const r = await fetch(`${API}/api/song/lyric?id=${songId}&lv=-1&kv=-1&tv=-1`)
+  if (!r.ok) return { lrc: '', translated: '' }
+  const j = await r.json()
+  return { lrc: j?.lrc?.lyric ?? '', translated: j?.tlyric?.lyric ?? '' }
+}
+
+/**
+ * 音源统一走本地解析端点，服务端按「官方增强 → Meting → 外链」依次兜底。
+ * 桌面端没有本地服务时退回官方外链。
+ */
+export const audioUrl = (songId: number) =>
+  isDesktop
+    ? `https://music.163.com/song/media/outer/url?id=${songId}.mp3`
+    : `${API}/parse/audio?id=${songId}`
+
+/** 把网易云曲目变成应用里的 Song */
+export async function toSong(track: NeTrack): Promise<Song> {
+  const { lrc } = await fetchLyric(track.id)
+  const parsed = parseLrc(lrc)
+  if (parsed.length === 0) throw new Error('纯音乐或没有歌词，已跳过')
+
+  const lines: LyricLine[] = parsed.map((p, i) => ({
+    id: i + 1,
+    t: p.t,
+    text: p.text,
+    end: parsed[i + 1]?.t,
+  }))
+
+  const tail = parsed[parsed.length - 1].t
+  return {
+    id: `ne-${track.id}`,
+    title: track.name,
+    artist: track.artist,
+    album: track.album,
+    duration: Math.max(track.duration, Math.ceil(tail + 2)),
+    audio: audioUrl(track.id),
+    cover: sized(track.cover, 600),
+    source: `https://music.163.com/song?id=${track.id}`,
+    lines,
+  }
+}

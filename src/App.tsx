@@ -1,0 +1,170 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import gsap from 'gsap'
+import { installUiMotion } from './anim/uiMotion'
+import { usePlayer } from './state/player'
+import { SONGS } from './data'
+import { useLibrary } from './state/library'
+import { wave } from './state/wave'
+import type { SchemeAnalysis } from './core/rhyme/scheme'
+import Background from './components/Background'
+import TopBar from './components/TopBar'
+import LyricStage from './components/LyricStage'
+import Transport from './components/Transport'
+import ImportDialog from './components/ImportDialog'
+import { usePreset } from './state/preset'
+
+const isStatic = () => typeof location !== 'undefined' && location.search.includes('static')
+
+export default function App() {
+  const songId = usePlayer((s) => s.songId)
+  const setSong = usePlayer((s) => s.setSong)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const preset = usePreset((s) => s.preset)
+  const panelOpen = usePreset((s) => s.panelOpen)
+  const setPanelOpen = usePreset((s) => s.setPanelOpen)
+  const [importOpen, setImportOpen] = useState(false)
+
+  // 统一交互动效：只装一次，卸载时清理所有 tween 与 observer
+  useEffect(() => installUiMotion(), [])
+
+  const songs = useLibrary((s) => s.songs)
+  const [scheme, setScheme] = useState<SchemeAnalysis | null>(null)
+  const song = useMemo(
+    () => songs.find((s) => s.id === songId) ?? songs[0] ?? SONGS[0],
+    [songId, songs],
+  )
+
+  // 曲目在 main.tsx 里已经定好，这里只处理调试用的时间点
+  useEffect(() => {
+    const t = parseFloat(new URLSearchParams(location.search).get('t') || '')
+    if (Number.isFinite(t)) usePlayer.setState({ time: t })
+  }, [])
+
+  // 押韵结构：按需异步加载引擎（pinyin 词库 / 英文发音词典都在这个 chunk 里）
+  useEffect(() => {
+    setScheme(null)
+    let alive = true
+    import('./core/rhyme/scheme').then(async ({ analyzeScheme }) => {
+      const res = await analyzeScheme(song)
+      if (alive) setScheme(res)
+    })
+    return () => {
+      alive = false
+    }
+  }, [song])
+
+  // 删掉当前曲目后，回落到列表第一首
+  useEffect(() => {
+    if (songs.length && !songs.some((s) => s.id === songId)) setSong(songs[0].id)
+  }, [songs, songId, setSong])
+
+  // 窗口标题跟随曲目，方便任务栏/多标签辨认
+  useEffect(() => {
+    document.title = `${song.title} — ${song.artist} · 韵镜`
+  }, [song])
+
+  // 预设 → CSS 变量，让整个界面（歌词、韵色、模糊度）实时跟随
+  useEffect(() => {
+    const root = document.documentElement
+    const style = root.style
+    const set = (k: string, v: string) => style.setProperty(k, v)
+    set('--preset-font', preset.font.family)
+    set('--preset-weight', String(preset.font.weight))
+    set('--preset-size', `${preset.font.size}px`)
+    set('--preset-line-h', `${preset.font.lineHeight}px`)
+    set('--preset-tracking', `${preset.font.letterSpacing}em`)
+    set('--preset-glow', `${preset.rhyme.glow}px`)
+    set('--preset-active-glow', `${preset.lyric.activeGlow}px`)
+    set('--preset-active-scale', String(preset.lyric.activeScale))
+    set('--preset-blur', `${preset.bg.blur}px`)
+    set('--preset-dim', String(preset.bg.dim))
+    set('--preset-now', preset.lyric.nowColor)
+    set('--preset-past', preset.lyric.pastColor)
+    set('--preset-future', preset.lyric.futureColor)
+    set('--preset-dim-opacity', String(preset.lyric.dimOpacity))
+    for (const [name, color] of Object.entries(preset.rhyme.palette)) {
+      set(`--c-${name}`, color)
+    }
+    return () => {
+      for (const key of [
+        '--preset-font', '--preset-weight', '--preset-size', '--preset-line-h',
+        '--preset-tracking', '--preset-glow', '--preset-active-glow', '--preset-active-scale', '--preset-blur',
+        '--preset-dim', '--preset-now', '--preset-past', '--preset-future', '--preset-dim-opacity',
+      ]) style.removeProperty(key)
+    }
+  }, [preset])
+
+  // Ctrl/Cmd + E 打开编辑面板
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') {
+        e.preventDefault()
+        setPanelOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [setPanelOpen])
+
+  // 空格播放/暂停，←/→ 跳转，Shift+←/→ 对齐
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) return
+      const st = usePlayer.getState()
+
+      if (e.code === 'Space') {
+        e.preventDefault()
+        wave.instance?.playPause().catch(() => {})
+        return
+      }
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const dir = e.key === 'ArrowLeft' ? -1 : 1
+        if (e.shiftKey) {
+          st.setOffset(st.offset + dir * 0.5)
+        } else {
+          const dur = st.duration || song.duration
+          if (dur > 0) wave.instance?.seekTo(Math.min(1, Math.max(0, (st.time + dir * 5) / dur)))
+        }
+        e.preventDefault()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [song.duration])
+
+  // 入场：面板轻微上浮
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const panels = root.querySelectorAll('.glass')
+    if (isStatic()) {
+      gsap.set(panels, { opacity: 1, y: 0, clearProps: 'transform' })
+      return
+    }
+    gsap.fromTo(
+      panels,
+      { y: 24, opacity: 0 },
+      { y: 0, opacity: 1, duration: 0.9, stagger: 0.07, ease: 'power3.out', clearProps: 'transform' },
+    )
+  }, [])
+
+  return (
+    <>
+      <Background cover={song.cover} songId={song.id} />
+      <div className="app" ref={rootRef}>
+        <TopBar song={song} scheme={scheme} onImport={() => setImportOpen(true)} />
+        <main className="main">
+          <LyricStage song={song} scheme={scheme} />
+        </main>
+        <Transport
+          key={song.id}
+          song={song}
+          scheme={scheme}
+          onImport={() => setImportOpen(true)}
+        />
+      </div>
+      {importOpen && <ImportDialog onClose={() => setImportOpen(false)} />}
+    </>
+  )
+}

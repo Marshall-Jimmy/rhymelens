@@ -1,0 +1,71 @@
+import type { RawLine } from '../parse'
+import { makeSong } from '../timeline'
+
+/**
+ * 歌词与颜色均按原视频逐帧像素采样核对。
+ * 视频实际用到两种粉：品红 magenta(#e000f0)、玫红 rose(#e00060)，不可混用。
+ */
+const raw: RawLine[] = [
+  { raw: '我以为{{赚|green}}很多{{钱|orange}}就不会再{{有伤心|magenta}}', s: 'hook' },
+  { raw: '那时能{{站|green}}你{{面前|orange}}问你说 Do {{you|magenta}} love {{me|magenta}}', s: 'hook' },
+  { raw: '但回忆没法{{再现|orange}}那做个{{总结|rose}}', s: 'hook' },
+  { raw: '当年说了{{再见|orange}}果然成了{{永别|rose}}', s: 'hook' },
+  { raw: '我还是放不下你自从{{分开以来|red}}', s: 'verse' },
+  { raw: '那天夜里终究也没等到{{你来|red}}', s: 'verse' },
+  { raw: '那之后再没遇过和你{{像的女孩|red}}', s: 'verse' },
+  { raw: '是你说的对爱比恨要{{疲惫多|amber}}', s: 'hook' },
+  { raw: '反正我不会难{{过|amber}} 反正我的{{迷妹多|amber}}', s: 'hook' },
+  { raw: '反正我被围绕在粉丝给的{{花|teal}}和{{美酒里|green}}', s: 'hook' },
+  { raw: '反正我不缺不像{{他|teal}}却不能{{没有你|green}}', s: 'hook' },
+  { raw: '我以为{{赚|green}}很多{{钱|orange}}就不会再{{有伤心|magenta}}', s: 'hook' },
+  { raw: '那时能{{站|green}}你{{面前|orange}}问你说 Do {{you|magenta}} love {{me|magenta}}', s: 'hook' },
+  { raw: '但回忆没法{{再现|orange}}那做个{{总结|rose}}', s: 'hook' },
+  { raw: '当年说了{{再见|orange}}果然成了{{永别|rose}}', s: 'hook' },
+  { raw: '我以为{{赚|green}}很多{{钱|orange}}就不会再{{有伤心|magenta}}', s: 'hook' },
+  { raw: '那时能{{站|green}}你{{面前|orange}}问你说 Do {{you|magenta}} love {{me|magenta}}', s: 'hook' },
+  { raw: '但回忆没法{{再现|orange}}那做个{{总结|rose}}', s: 'hook' },
+  { raw: '当年说了{{再见|orange}}果然成了{{永别|rose}}', s: 'hook' },
+  { raw: '我以为{{赚|green}}很多{{钱|orange}}就不会再{{有伤心|magenta}}', s: 'hook' },
+  { raw: '那时能{{站|green}}你{{面前|orange}}问你说 Do {{you|magenta}} love {{me|magenta}}', s: 'hook' },
+  { raw: '但回忆没法{{再现|orange}}那做个{{总结|rose}}', s: 'hook' },
+  { raw: '当年说了{{再见|orange}}果然成了{{永别|rose}}', s: 'hook' },
+  { raw: '抱歉你很好', s: 'verse' },
+  { raw: '该抱歉的不是{{你|red}}', s: 'verse' },
+  { raw: '多年后经常会重复的回头', s: 'verse' },
+  { raw: '重新审视我{{自己|red}}', s: 'verse' },
+  { raw: '就因为太过的{{在意你|amber}}', s: 'verse' },
+  { raw: '不成熟的性格{{惹了祸|teal}}', s: 'verse' },
+  { raw: '之所以最后没能{{在一起|amber}}', s: 'verse' },
+  { raw: '大半都是{{我的错|amber}}', s: 'verse' },
+  { raw: '我以为{{赚|green}}很多{{钱|orange}}就不会再{{有伤心|magenta}}', s: 'hook' },
+  { raw: '那时能{{站|green}}你{{面前|orange}}问你说 Do {{you|magenta}} love {{me|magenta}}', s: 'hook' },
+  { raw: '但回忆没法{{再现|orange}}那做个{{总结|rose}}', s: 'hook' },
+  { raw: '当年说了{{再见|orange}}果然成了{{永别|rose}}', s: 'hook' },
+  { raw: '我以为{{赚|green}}很多{{钱|orange}}就不会再{{有伤心|magenta}}', s: 'hook' },
+  { raw: '那时能{{站|green}}你{{面前|orange}}问你说 Do {{you|magenta}} love {{me|magenta}}', s: 'hook' },
+  { raw: '但回忆没法{{再现|orange}}那做个{{总结|rose}}', s: 'hook' },
+  { raw: '当年说了{{再见|orange}}果然成了{{永别|rose}}', s: 'hook' },
+  { raw: '我以为{{赚|green}}很多{{钱|orange}}就不会再{{有伤心|magenta}}', s: 'hook' },
+  { raw: '那时能{{站|green}}你{{面前|orange}}问你说 Do {{you|magenta}} love {{me|magenta}}', s: 'hook' },
+  { raw: '但回忆没法{{再现|orange}}那做个{{总结|rose}}', s: 'hook' },
+  { raw: '当年说了{{再见|orange}}果然成了{{永别|rose}}', s: 'hook' },
+  { raw: '我以为{{赚|green}}很多{{钱|orange}}就不会再{{有伤心|magenta}}', s: 'hook' },
+  { raw: '那时能{{站|green}}你{{面前|orange}}问你说 Do {{you|magenta}} love {{me|magenta}}', s: 'hook' },
+  { raw: '但回忆没法{{再现|orange}}那做个{{总结|rose}}', s: 'hook' },
+  { raw: '当年说了{{再见|orange}}果然成了{{永别|rose}}', s: 'hook' },
+]
+
+export const wuti = makeSong(
+  {
+    id: '02',
+    title: '无题',
+    artist: '姜云升',
+    duration: 165.37,
+    audio: '/audio/02.mp3',
+    cover: '/covers/02.jpg',
+    source: 'https://www.douyin.com/video/7691321469216804134',
+  },
+  raw,
+  25,
+  3,
+)

@@ -1,0 +1,105 @@
+<p align="center">
+  <img src="docs/preview.png" alt="韵镜 RhymeLens 预览" width="760">
+</p>
+
+<h1 align="center">韵镜 · RhymeLens</h1>
+
+<p align="center">
+  说唱韵脚检查器 · 逐字染色 · 自由标注 · 样式与视频导出
+</p>
+
+<p align="center">
+  <a href="https://github.com/Marshall-Jimmy/rhymelens/releases"><img alt="version" src="https://img.shields.io/badge/version-0.1.0-ff4d5e"></a>
+  <a href="https://github.com/Marshall-Jimmy/rhymelens/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-4a9eff"></a>
+  <img alt="platform" src="https://img.shields.io/badge/platform-Windows-4a9eff">
+  <img alt="stack" src="https://img.shields.io/badge/stack-Tauri%202%20%7C%20React%2018%20%7C%20Vite-7b61ff">
+</p>
+
+RhymeLens 把说唱歌词按押韵关系逐字染色，像短视频里的「韵脚检查」那样，把单押、双押、隔句、跳押、句中押一眼标出来。内置 8 首抖音「韵脚检查」系列样例，主力用法是**导入自己的网易云歌单**；结果是**可编辑**的——不认同自动识别就能直接点字改色，也能一键恢复。
+
+界面是深色玻璃拟态，交互反馈统一由 GSAP 驱动；标注与样式可导出成预设分享码，画面可以录成 WebM 视频或导出高清 PNG。
+
+## 下载
+
+到 [Releases](https://github.com/Marshall-Jimmy/rhymelens/releases) 下载对应版本，每次发布保留最近 **3 个版本**，每版两件：
+
+| 文件 | 说明 |
+|---|---|
+| `RhymeLens_x.x.x_x64-setup.exe` | 安装版，双击安装，带开始菜单 / 桌面快捷方式 |
+| `RhymeLens_x.x.x_x64-portable.zip` | 便携版，解压后双击 `RhymeLens.exe`，无需安装 |
+
+两个版本功能完全一致。Windows 需有 WebView2 运行时（Win11 / 较新 Win10 一般已内置）；`SHA256SUMS.txt` 可校验下载完整性。
+
+> 桌面端为兼容本机安全策略，在 `tauri.conf.json` 里带了 `--no-sandbox --disable-gpu-sandbox`。在普通环境里如不需要，可自行移除这两个参数。
+
+## 从源码运行
+
+需要 Node.js 18+ 与 npm。
+
+```bash
+npm install
+npm run app        # 推荐：起本地服务并打开浏览器
+npm run dev        # 开发模式 http://127.0.0.1:1420
+npx tauri dev      # 桌面窗口（开发）
+npx tauri build    # 桌面安装包
+npm run package    # 一键打包：便携版 + 安装包，只留最近 3 版
+npm test           # 44 个单元测试
+```
+
+**为什么推荐浏览器版 + 本地服务**：网易云音频外链会 302 到 CDN，浏览器直连会被跨域拦掉（没声音、没波形）。`server/ne.mjs` 在服务端跟随跳转、透传 `Range`，把音频变成同源资源。桌面端没有这层转发，导入曲目走 https 直连；内置 8 首样例的音频随包嵌入，任何模式都能播。
+
+## 使用
+
+### 导入曲目
+
+点顶栏「导入」，贴网易云歌单链接或歌单 ID → 解析出列表 → 单首导入或「全部导入」。大歌单会按 `trackIds` 补拉详情（实测 1523 首约 4 秒），单次导入上限 150 首，避免上千次歌词请求。导入曲目存在 localStorage，下次打开还在。
+
+### 界面布局
+
+顶栏只留品牌与操作（标注 / 编辑 / 导入 / 窗口按钮）；当前曲目在**底部播放条最左侧**，点它打开向上弹出的曲库面板：搜索、按「已导入 / 内置样例」分组、当前项高亮，导入曲目可移除。底部从左到右是：当前曲目、播放、时钟、波形、押韵统计、对齐。
+
+快捷键：`空格` 播放/暂停，`←/→` 快退快进 5 秒，`Shift + ←/→` 微调歌词对齐（±0.5s），`Ctrl/Cmd + E` 打开设置弹层。
+
+### 标注韵脚
+
+点顶栏「标注」进入标注态，直接在歌词上点字换色；同色再点一次取消，按住拖过可连续上色。底部浮出轻工具条：11 种颜色、橡皮、斜韵、本行恢复、全部恢复、完成。歌词全程可见，不需要选行或从下拉框挑字。手动标注按歌曲存本地，不改动原曲数据。
+
+### 编辑与导出
+
+点顶栏「编辑」弹出小玻璃面板，分三页：
+
+- **外观**：背景（封面模糊 / 纯黑 / 纯色 / 渐变 / 随机、模糊度、压暗、噪点）、字体、歌词（实心 / 描边 / 霓虹 / 投影、对齐、三态颜色、光晕）、11 种韵色；分组可折叠。
+- **预设**：6 套内置样式，可保存自己的预设；`RL1.` 分享码复制即用，也可导入导出 JSON。
+- **导出**：Canvas 逐帧渲染成 WebM，音画与当前画面一致；可选编码档位、是否录入音频、画布尺寸（含竖屏）与帧率，支持截取片段。也能把当前帧导出为高清 PNG（2×/3×/4×，默认 1280×720 即 2560×1440 起）。
+
+导出是实时录制，耗时约等于片段时长。音频取不到时会自动降级为纯画面，保证视频仍能导出。
+
+## 实现要点
+
+- **押韵引擎**（`src/core/rhyme/`）：中文用 `pinyin-pro` 整句取音（多音字靠上下文），拆声母 / 韵腹 / 韵尾，映射十三辙；英文用 CMU 发音词典（9433 词）取末元音 + 尾辅音。枚举每行 1~6 音节窗口，按「位置 → 音节数 → 正/斜」贪心配对，识别连押、隔句、跳押、句中押、重复句、变调、换韵、押韵行与韵式。双声 / 叠韵 / 顶真等诗词格律术语明确不计入说唱押韵。
+- **歌词时间轴**：导入曲目使用网易云官方 LRC 时间；内置样例逐帧校对。字形、颜色与波形完全由本地状态驱动。
+- **音源兜底**：官方增强接口 → [ByFuns](https://www.byfuns.top/zh-cn/APIdoc/1)（免密钥，VIP 曲目也能拿完整音源）→ Meting → 官方外链。可用 `NE_AUDIO_LEVEL=lossless node server/serve.mjs` 切换音质档位，或用 `NETEASE_COOKIE="MUSIC_U=..." node server/serve.mjs` 使用自己的账号（Cookie 只在进程环境，不落盘）。
+- **性能**：歌词舞台只订阅「当前行号」，20Hz 的播放时钟不触发 React 重渲染；歌词滚动用复用的 `gsap.quickTo`，时钟只改文本节点。实测播放中 rAF 约 60fps，4 秒内 DOM 变更仅 4 次文本。
+
+## 目录
+
+```
+src/
+  core/rhyme/       押韵引擎（中文 / 英文 / 方案分析）
+  core/import/      网易云接口、LRC 解析
+  core/preset/      预设类型、默认值、分享码编解码
+  core/export/      标注合成、Canvas 视频与图片导出
+  core/lyrics/      数据类型
+  data/songs/       8 首内置样例（逐字标注）
+  components/       界面
+  state/            播放状态、曲库、预设、标注
+  anim/             统一 GSAP 动效层
+server/             本地静态服务 + 网易云转发（零依赖）
+tools/              打包、CDP 验收、素材处理脚本
+src-tauri/          Tauri 2 桌面壳
+releases/           打包产物（每个版本便携版 + 安装版，保留最近 3 版）
+```
+
+## 许可与说明
+
+代码以 [MIT](LICENSE) 开源。歌词 / 音频 / 封面等素材仅用于个人学习与效果演示，原曲版权归各自权利人所有，请勿商用。字体 Noto Sans SC 遵循 SIL Open Font License。项目不内置任何账号凭据。
