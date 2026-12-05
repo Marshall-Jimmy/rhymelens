@@ -44,7 +44,23 @@ export default function App() {
   // 曲目在 main.tsx 里已经定好，这里只处理调试用的时间点
   useEffect(() => {
     const t = parseFloat(new URLSearchParams(location.search).get('t') || '')
-    if (Number.isFinite(t)) usePlayer.setState({ time: t })
+    if (!Number.isFinite(t)) return
+    usePlayer.setState({ time: t })
+    // store 的时间只影响歌词高亮；要让波形/频谱也定位到这一刻，
+    // 必须等音频就绪后真正 seek 播放器（调试与截图都依赖这个）。
+    let tries = 0
+    const timer = window.setInterval(() => {
+      tries += 1
+      const ws = wave.instance
+      const dur = ws?.getDuration() ?? 0
+      if (ws && dur > 0) {
+        ws.seekTo(Math.min(1, Math.max(0, t / dur)))
+        window.clearInterval(timer)
+      } else if (tries > 40) {
+        window.clearInterval(timer)
+      }
+    }, 120)
+    return () => window.clearInterval(timer)
   }, [])
 
   // 押韵结构：按需异步加载引擎（pinyin 词库 / 英文发音词典都在这个 chunk 里）

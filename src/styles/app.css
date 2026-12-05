@@ -1209,7 +1209,7 @@ input {
 
 .wave {
   position: relative;
-  height: 54px;
+  height: 66px;
   min-width: 0;
   border-radius: 14px;
   overflow: hidden;
@@ -2455,7 +2455,7 @@ input {
   width: 116%;
   height: 116%;
   /* 放大 + 模糊，让低分辨率色斑变成大块流体 */
-  filter: blur(26px) saturate(135%);
+  filter: blur(26px) saturate(116%) brightness(0.9);
   transform: translateZ(0) scale(1.02);
   opacity: 0.95;
   /* 慢速漂移，避免长时间静止显得像贴图 */
@@ -2477,9 +2477,10 @@ input {
 
 /* 特效模式的遮罩：不要压太暗，否则色斑看不清 */
 .stage-bg[data-effect="true"] .stage-bg__veil {
+  /* 中间也要压一层，否则鲜艳封面会和歌词抢对比度 */
   background:
-    linear-gradient(180deg, rgba(6, 6, 10, 0.3) 0%, rgba(6, 6, 10, 0.06) 34%, rgba(6, 6, 10, 0.3) 80%, rgba(6, 6, 10, 0.72) 100%),
-    radial-gradient(100% 80% at 50% 42%, transparent 46%, rgba(6, 6, 10, 0.34) 100%);
+    linear-gradient(180deg, rgba(6, 6, 10, 0.34) 0%, rgba(6, 6, 10, 0.24) 34%, rgba(6, 6, 10, 0.34) 78%, rgba(6, 6, 10, 0.74) 100%),
+    radial-gradient(100% 80% at 50% 42%, rgba(6, 6, 10, 0.08) 30%, rgba(6, 6, 10, 0.42) 100%);
 }
 
 /* 减少动效：停掉漂移，只留静态色斑 */
@@ -2495,4 +2496,76 @@ input {
 }
 .set-progress[data-phase="encode"] span {
   background: linear-gradient(90deg, #7b61ff, #4aa6ff);
+}
+
+/* ============================================================
+   V2：歌词焦点景深
+   ------------------------------------------------------------
+   离当前行越远，字号略缩、透明度略降、远处微微发虚。
+   只作用于文字层，不碰整行（否则行尾标签也会一起糊）。
+   ============================================================ */
+
+.lyric-line__text {
+  /* 只做 scale + opacity：filter 即使 blur(0) 也会让每行各建一个合成层，
+     47 行就是 47 层，滚动时很浪费 */
+  transform: scale(var(--line-scale, 1));
+  opacity: var(--line-dim, 1);
+  transition: transform 0.55s var(--ease), opacity 0.55s var(--ease), text-shadow 0.55s;
+}
+
+/* 当前行叠加预设的放大倍数，两层 scale 相乘 */
+.lyric-line[data-state="now"] .lyric-line__text {
+  transform: translateX(2px) scale(calc(var(--line-scale, 1) * var(--preset-active-scale, 1.012)));
+  opacity: 1;
+  filter: none;
+}
+
+/* 减少动效：不做缩放 */
+@media (prefers-reduced-motion: reduce) {
+  .lyric-line__text {
+    transform: none;
+  }
+}
+
+/* ============================================================
+   实时频谱波浪
+   ------------------------------------------------------------
+   叠在静态波形之上：静态波形退成底纹，频谱作为视觉主角。
+   pointer-events:none 保证点击/拖拽仍落在波形上。
+   ============================================================ */
+
+.wave {
+  position: relative;
+}
+
+.spectrum-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.95;
+}
+
+/* 静态波形退到背景，避免和频谱抢注意力 */
+.wave .wave__canvas {
+  opacity: 0.5;
+  transition: opacity 0.4s var(--ease);
+}
+
+/* 播放时静态波形再淡一点，频谱更突出 */
+.transport:has(.spectrum-canvas) .wave__canvas {
+  opacity: 0.42;
+}
+
+/* 歌词面板：左侧压暗保证文字对比，右侧保留背景色彩（封面在右边） */
+.lyric-stage {
+  background-image: linear-gradient(
+    90deg,
+    rgba(7, 8, 12, 0.42) 0%,
+    rgba(7, 8, 12, 0.24) 48%,
+    rgba(7, 8, 12, 0.06) 82%,
+    rgba(7, 8, 12, 0.02) 100%
+  );
 }

@@ -73,17 +73,26 @@ type RowProps = {
   t: number
   editMode: boolean
   lineHeight: number
+  /** 与当前行的距离（0=当前行），用于焦点景深 */
+  distance: number
 }
 
 /** 单行歌词。memo 是关键：时间轴每 50ms 推一次，不 memo 会一秒重排上千个 span。 */
 const Row = memo(
-  function Row({ index, text, marks, tag, state, onSeek, t, editMode, lineHeight }: RowProps) {
+  function Row({ index, text, marks, tag, state, onSeek, t, editMode, lineHeight, distance }: RowProps) {
+    // 焦点景深：离当前行越远，越小越淡，超过 6 行不再继续（省得整屏都在缩）
+  // 不做模糊：文字糊了反而难读，缩放+透明度已经够表达距离
+    const d = Math.min(6, Math.abs(distance))
+    const focus = {
+      ['--line-scale' as string]: (1 - d * 0.009).toFixed(4),
+      ['--line-dim' as string]: (1 - d * 0.055).toFixed(3),
+    }
     return (
       <div
         className="lyric-line"
         data-line={index}
         data-state={state}
-        style={{ ['--line-h' as string]: `${lineHeight}px` }}
+        style={{ ['--line-h' as string]: `${lineHeight}px`, ...focus }}
         onClick={() => !editMode && onSeek(t)}
         role="button"
         tabIndex={-1}
@@ -111,7 +120,8 @@ const Row = memo(
     a.state === b.state &&
     a.t === b.t &&
     a.editMode === b.editMode &&
-    a.lineHeight === b.lineHeight,
+    a.lineHeight === b.lineHeight &&
+    a.distance === b.distance,
 )
 
 export default function LyricStage({ song, scheme }: { song: Song; scheme: SchemeAnalysis | null }) {
@@ -315,6 +325,7 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
       t={l.t}
       editMode={editMode}
       lineHeight={lineHeight}
+      distance={i - idx}
     />
   ))
 

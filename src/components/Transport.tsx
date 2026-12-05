@@ -6,6 +6,7 @@ import { wave } from '../state/wave'
 import { fmtTime } from '../core/format'
 import type { SchemeAnalysis } from '../core/rhyme/scheme'
 import RhymeStats from './RhymeStats'
+import SpectrumWave from './SpectrumWave'
 import SongMenu from './SongMenu'
 
 /** 每帧最多推一次，够歌词跟随用，也不会把 React 拖到 60fps */
@@ -235,6 +236,7 @@ export default function Transport({
 
       <div className="wave">
         <div className="wave__canvas" ref={boxRef} />
+        <SpectrumWave />
         {audioState === 'loading' && <div className="wave__mask">正在载入音频…</div>}
         {audioState === 'error' && <div className="wave__mask wave__mask--err">{audioError}</div>}
       </div>
