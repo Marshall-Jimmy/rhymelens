@@ -13,23 +13,27 @@
   --ink-ghost: rgba(245, 247, 251, 0.14);
   --bg: #06060a;
 
+  /* 玻璃填充：整体偏冷、半透，靠 backdrop-filter 透出背景色，
+     而不是靠一层灰白渐变「假装」玻璃 */
   --glass-fill: linear-gradient(
     158deg,
-    rgba(255, 255, 255, 0.09) 0%,
-    rgba(255, 255, 255, 0.022) 40%,
-    rgba(255, 255, 255, 0.05) 100%
+    rgba(255, 255, 255, 0.028) 0%,
+    rgba(255, 255, 255, 0.006) 48%,
+    rgba(255, 255, 255, 0.016) 100%
   );
-  --glass-line: rgba(255, 255, 255, 0.12);
-  --glass-line-soft: rgba(255, 255, 255, 0.065);
-  --surface: rgba(255, 255, 255, 0.055);
+  --glass-line: rgba(255, 255, 255, 0.075);
+  --glass-line-soft: rgba(255, 255, 255, 0.045);
+  --surface: rgba(255, 255, 255, 0.045);
 
   --r-xl: 30px;
   --r-lg: 22px;
   --r-md: 16px;
   --r-sm: 10px;
 
-  --shadow-lg: 0 34px 80px -34px rgba(0, 0, 0, 0.95), 0 2px 10px -4px rgba(0, 0, 0, 0.55);
-  --shadow-in: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(255, 255, 255, 0.03);
+  --shadow-lg: 0 18px 46px -22px rgba(0, 0, 0, 0.72), 0 1px 2px rgba(0, 0, 0, 0.28);
+  /* 顶边一道细高光 + 底边一道反光，玻璃厚度来自这两条，不是靠全周描边 */
+  --shadow-in: inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.022);
 
   --accent: #ff4d5e;
   --accent-soft: rgba(255, 77, 94, 0.16);
@@ -65,7 +69,11 @@ body,
 }
 
 body {
-  background: var(--bg);
+  /* 固定的冷色底：即使没有封面，玻璃也能透出一点色彩层次 */
+  background:
+    radial-gradient(120% 90% at 12% 0%, #131a2c 0%, transparent 58%),
+    radial-gradient(100% 80% at 88% 8%, #1b1526 0%, transparent 55%),
+    #07080d;
   color: var(--ink);
   font-family: "Noto Sans SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   font-weight: 400;
@@ -115,24 +123,51 @@ input {
 .glass {
   position: relative;
   background: var(--glass-fill);
-  backdrop-filter: blur(40px) saturate(180%);
-  -webkit-backdrop-filter: blur(40px) saturate(180%);
-  border: 1px solid var(--glass-line);
+  /* 关键：真玻璃的观感来自「背后内容被略微提亮 + 轻微模糊」，
+     而不是往面板上叠一层白色。brightness 让面板比背景亮一点点。 */
+  backdrop-filter: blur(20px) saturate(165%) brightness(1.06);
+  -webkit-backdrop-filter: blur(20px) saturate(165%) brightness(1.06);
+  border: 0;
   border-radius: var(--r-xl);
-  box-shadow: var(--shadow-lg), var(--shadow-in);
+  /* 不用 border，也不用整周 inset 描边（深色上会显成塑料壳）。
+     只靠柔和外影把面板「托起来」。 */
+  box-shadow:
+    0 16px 40px -26px rgba(0, 0, 0, 0.7),
+    0 1px 2px rgba(0, 0, 0, 0.18);
 }
 
-/* 顶部一道高光，模拟玻璃厚边 */
+/* 顶边一道细高光（不是整面包白），玻璃的「厚度」只在这里体现 */
 .glass::before {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 32%);
-  mask-image: linear-gradient(180deg, #000, transparent 58%);
-  -webkit-mask-image: linear-gradient(180deg, #000, transparent 58%);
-  opacity: 0.55;
+  /* 顶部一道受光边，左右两端渐隐，避免整条白线 */
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.075) 18%,
+    rgba(255, 255, 255, 0.1) 50%,
+    rgba(255, 255, 255, 0.075) 82%,
+    transparent 100%
+  );
+  height: 1px;
+  opacity: 0.85;
+}
+
+/* 上一层极淡的冷色环境光，让面板不是「纯黑板上贴白条」 */
+.glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    120% 90% at 50% -30%,
+    rgba(120, 150, 255, 0.05),
+    transparent 62%
+  );
 }
 
 /* ---------- 3. 背景 ---------- */
@@ -154,8 +189,10 @@ input {
     #08080d;
   background-size: cover;
   background-position: center;
-  filter: blur(var(--preset-blur, 92px)) saturate(160%) brightness(0.62);
-  opacity: var(--preset-dim, 0.72);
+  /* 之前 brightness 0.62 × opacity 0.72 叠加后只剩 0.45，玻璃背后等于纯黑。
+     现在保留更多色彩与亮度，玻璃才有「透」的对象。 */
+  filter: blur(calc(var(--preset-blur, 92px) * 0.8)) saturate(185%) brightness(0.9);
+  opacity: clamp(0.62, calc(var(--preset-dim, 0.72) + 0.12), 1);
   animation: bgIn 1.4s var(--ease) both;
   will-change: transform, opacity;
 }
@@ -189,7 +226,10 @@ input {
 .stage-bg__veil {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(6, 6, 10, 0.34) 0%, rgba(6, 6, 10, 0.88) 64%, #06060a 100%);
+  /* 上方轻压让顶栏可读，中间最透（歌词区靠自身对比度），底部渐隐收边 */
+  background:
+    linear-gradient(180deg, rgba(6, 6, 10, 0.42) 0%, rgba(6, 6, 10, 0.18) 30%, rgba(6, 6, 10, 0.52) 78%, rgba(6, 6, 10, 0.9) 100%),
+    radial-gradient(90% 70% at 50% 40%, transparent 40%, rgba(6, 6, 10, 0.42) 100%);
 }
 
 .stage-bg__grain {
@@ -405,14 +445,18 @@ input {
 .menu {
   position: fixed;
   z-index: 200;
-  background-color: rgba(13, 13, 18, 0.8);
+  /* 弹层在上层，模糊可以更大；底色更透，靠 blur 把背后内容「磨砂化」 */
+  background-color: rgba(16, 17, 24, 0.62);
+  backdrop-filter: blur(34px) saturate(150%) contrast(1.06) brightness(0.98);
+  -webkit-backdrop-filter: blur(34px) saturate(150%) contrast(1.06) brightness(0.98);
   width: min(392px, calc(100vw - 40px));
   max-height: min(58vh, 520px);
   display: flex;
   flex-direction: column;
   padding: 8px 8px 6px;
   border-radius: 20px;
-  box-shadow: 0 40px 90px -30px rgba(0, 0, 0, 0.95), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  box-shadow: 0 18px 44px -26px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   animation: menuIn 0.24s var(--ease) both;
 }
 
@@ -1471,6 +1515,9 @@ input {
   flex-direction: column;
   padding: 22px 22px 18px;
   border-radius: 26px;
+  background-color: rgba(16, 17, 24, 0.62);
+  backdrop-filter: blur(34px) saturate(170%);
+  -webkit-backdrop-filter: blur(34px) saturate(170%);
   animation: modalIn 0.34s var(--ease) both;
 }
 
@@ -1867,9 +1914,12 @@ input {
   max-height: min(70vh, 620px);
   display: flex;
   flex-direction: column;
-  background: rgba(13, 13, 18, 0.82);
+  background: rgba(16, 17, 24, 0.62);
+  backdrop-filter: blur(34px) saturate(150%) contrast(1.06) brightness(0.98);
+  -webkit-backdrop-filter: blur(34px) saturate(150%) contrast(1.06) brightness(0.98);
   border-radius: 20px;
-  box-shadow: 0 40px 90px -30px rgba(0, 0, 0, 0.95), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  box-shadow: 0 18px 44px -26px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   animation: menuIn 0.24s var(--ease) both;
 }
 
@@ -2389,5 +2439,52 @@ input {
   .lyric-skeleton__bar {
     animation: none;
     background: rgba(255, 255, 255, 0.07);
+  }
+}
+
+/* ============================================================
+   流体 / 极光背景
+   ------------------------------------------------------------
+   canvas 只有窗口 1/5 分辨率，靠 CSS 模糊放大成柔和色斑，
+   GPU 只需模糊一张小图，成本远低于全屏实时滤镜。
+   ============================================================ */
+
+.flow-canvas {
+  position: absolute;
+  inset: -8%;
+  width: 116%;
+  height: 116%;
+  /* 放大 + 模糊，让低分辨率色斑变成大块流体 */
+  filter: blur(26px) saturate(135%);
+  transform: translateZ(0) scale(1.02);
+  opacity: 0.95;
+  /* 慢速漂移，避免长时间静止显得像贴图 */
+  animation: flowDrift 38s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+@keyframes flowDrift {
+  from { transform: translate3d(-1.4%, -0.8%, 0) scale(1.02); }
+  to { transform: translate3d(1.4%, 1%, 0) scale(1.06); }
+}
+
+/* 特效模式下，封面模糊层只当纹理用，压得很淡 */
+.stage-bg[data-effect="true"] .stage-bg__art {
+  filter: blur(60px) saturate(140%) brightness(0.7);
+  opacity: 0.16;
+  mix-blend-mode: overlay;
+}
+
+/* 特效模式的遮罩：不要压太暗，否则色斑看不清 */
+.stage-bg[data-effect="true"] .stage-bg__veil {
+  background:
+    linear-gradient(180deg, rgba(6, 6, 10, 0.3) 0%, rgba(6, 6, 10, 0.06) 34%, rgba(6, 6, 10, 0.3) 80%, rgba(6, 6, 10, 0.72) 100%),
+    radial-gradient(100% 80% at 50% 42%, transparent 46%, rgba(6, 6, 10, 0.34) 100%);
+}
+
+/* 减少动效：停掉漂移，只留静态色斑 */
+@media (prefers-reduced-motion: reduce) {
+  .flow-canvas {
+    animation: none;
   }
 }

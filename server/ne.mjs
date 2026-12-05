@@ -258,6 +258,48 @@ export function createNeHandler() {
       return
     }
 
+    // 封面代理：跨域封面无法在 canvas 取色，同源转发后才能 getImageData。
+    // 白名单只放网易云图床，不做任意代理。
+    if (p === '/cover') {
+      const raw = parsed.searchParams.get('url') || ''
+      let target
+      try {
+        target = new URL(raw)
+      } catch {
+        res.writeHead(400, CORS).end('bad url')
+        return
+      }
+      const host = target.hostname.toLowerCase()
+      const allowed =
+        host === 'music.126.net' ||
+        host.endsWith('.music.126.net') ||
+        host === '126.net' ||
+        host.endsWith('.126.net')
+      if (!allowed) {
+        res.writeHead(403, CORS).end('host not allowed')
+        return
+      }
+      try {
+        const hit = await request(target.toString(), { headers: { Referer: 'https://music.163.com/' } })
+        const up = hit.res
+        if (up.statusCode && up.statusCode >= 400) {
+          up.resume()
+          res.writeHead(up.statusCode, CORS).end('upstream ' + up.statusCode)
+          return
+        }
+        res.writeHead(200, {
+          ...CORS,
+          'Content-Type': up.headers['content-type'] || 'image/jpeg',
+          'Cache-Control': 'public, max-age=86400',
+        })
+        up.pipe(res)
+      } catch (e) {
+        if (!res.headersSent) res.writeHead(502, CORS)
+        res.end('cover unavailable')
+      }
+      return
+    }
+
     const isPlaylist = p === '/api/v6/playlist/detail'
     const isLyric = p === '/api/song/lyric'
     const isSongDetail = p === '/api/v3/song/detail'

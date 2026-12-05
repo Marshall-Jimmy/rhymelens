@@ -438,12 +438,27 @@ export default function EditorPanel({
               <Row label="类型">
                 <select className="set-select" value={preset.bg.mode} onChange={(e) => setPath('bg.mode', e.target.value)}>
                   <option value="cover">歌曲封面</option>
+                  <option value="flow">流体（封面取色）</option>
+                  <option value="aurora">极光（封面取色）</option>
                   <option value="black">纯黑</option>
                   <option value="solid">纯色</option>
                   <option value="gradient">渐变</option>
                   <option value="random">随机取色</option>
                 </select>
               </Row>
+              {(preset.bg.mode === 'flow' || preset.bg.mode === 'aurora') && (
+                <>
+                  <Row label="流动速度">
+                    <Slider value={preset.bg.effectSpeed} min={0.2} max={2} step={0.05} onChange={(v) => setPath('bg.effectSpeed', v)} />
+                  </Row>
+                  <Row label="色彩强度">
+                    <Slider value={preset.bg.effectIntensity} min={0.4} max={1.4} step={0.05} onChange={(v) => setPath('bg.effectIntensity', v)} />
+                  </Row>
+                  <div className="set-hint">
+                    颜色从当前歌曲封面采样；没有封面时用下面的配色兜底。
+                  </div>
+                </>
+              )}
               {preset.bg.mode === 'solid' && (
                 <Row label="颜色">
                   <ColorInput value={preset.bg.color} onChange={(v) => setPath('bg.color', v)} />

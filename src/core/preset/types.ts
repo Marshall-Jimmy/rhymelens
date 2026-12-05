@@ -1,8 +1,8 @@
 import type { RhymeColor } from '../lyrics/types'
 import { COLOR_ORDER } from '../lyrics/types'
 
-/** 背景模式：封面模糊 / 纯黑 / 纯色 / 渐变 / 随机取色 */
-export type BgMode = 'cover' | 'black' | 'solid' | 'gradient' | 'random'
+/** 背景模式：封面模糊 / 纯黑 / 纯色 / 渐变 / 随机取色 / 流体 / 极光 */
+export type BgMode = 'cover' | 'black' | 'solid' | 'gradient' | 'random' | 'flow' | 'aurora'
 
 /** 歌词花式：实心 / 描边 / 霓虹 / 渐变描边 */
 export type LyricStyle = 'solid' | 'outline' | 'neon' | 'shadow'
@@ -27,6 +27,10 @@ export type Preset = {
     glow: boolean
     /** 封面模式是否显示右侧方形封面 */
     showCover: boolean
+    /** 流体 / 极光的动画速度 0.2~2 */
+    effectSpeed: number
+    /** 流体 / 极光的色彩强度 0.4~1.4 */
+    effectIntensity: number
   }
   font: {
     family: string

@@ -31,6 +31,8 @@ export function defaultPreset(): Preset {
       grain: true,
       glow: true,
       showCover: true,
+      effectSpeed: 1,
+      effectIntensity: 0.9,
     },
     font: {
       family: '"Noto Sans SC", "Microsoft YaHei", sans-serif',

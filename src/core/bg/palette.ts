@@ -1,0 +1,178 @@
+/**
+ * 封面取色：把封面缩到 32×32，按色相分桶挑出主色，
+ * 供流体 / 极光背景使用。结果按 URL 缓存，跨曲目切换不重复计算。
+ */
+
+export type CoverPalette = {
+  /** 从封面采到的主色，通常 3~5 个，已按面积排序 */
+  colors: string[]
+  /** 最突出的一个颜色，用于单色背景/边框呼应 */
+  dominant: string
+}
+
+const CACHE = new Map<string, CoverPalette>()
+const LS_PREFIX = 'rhymelens.covercolor.v1:'
+
+function hashKey(url: string): string {
+  let h = 2166136261
+  for (let i = 0; i < url.length; i++) {
+    h ^= url.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0).toString(36)
+}
+
+function toHex(r: number, g: number, b: number): string {
+  return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`
+}
+
+/** 取色结果往往偏暗偏灰，直接铺背景会「脏」。
+ *  这里把亮度和饱和度提到适合做渲染背景的区间，同时保留色相。 */
+function hslBoost(r: number, g: number, b: number): string {
+  const [h, s, l] = rgbToHsl(r, g, b)
+  // 亮度控制在 0.46~0.62，饱和度至少 0.58
+  const nl = Math.max(0.46, Math.min(0.62, 0.36 + l * 0.5))
+  const ns = Math.max(0.58, Math.min(0.9, s * 1.25))
+  // hsl → rgb
+  const c = (1 - Math.abs(2 * nl - 1)) * ns
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+  const m = nl - c / 2
+  let rr = 0
+  let gg = 0
+  let bb = 0
+  if (h < 60) [rr, gg, bb] = [c, x, 0]
+  else if (h < 120) [rr, gg, bb] = [x, c, 0]
+  else if (h < 180) [rr, gg, bb] = [0, c, x]
+  else if (h < 240) [rr, gg, bb] = [0, x, c]
+  else if (h < 300) [rr, gg, bb] = [x, 0, c]
+  else [rr, gg, bb] = [c, 0, x]
+  return toHex((rr + m) * 255, (gg + m) * 255, (bb + m) * 255)
+}
+
+/** 把颜色转成 hsl，便于按色相分桶 */
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255
+  const gn = g / 255
+  const bn = b / 255
+  const max = Math.max(rn, gn, bn)
+  const min = Math.min(rn, gn, bn)
+  const l = (max + min) / 2
+  const d = max - min
+  if (!d) return [0, 0, l]
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
+  let h = 0
+  if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6
+  else if (max === gn) h = ((bn - rn) / d + 2) / 6
+  else h = ((rn - gn) / d + 4) / 6
+  return [h * 360, s, l]
+}
+
+/** 加载图片；跨域时加 anonymous，失败返回 null */
+function loadImage(url: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    const timer = window.setTimeout(() => resolve(null), 8000)
+    img.onload = () => {
+      window.clearTimeout(timer)
+      resolve(img)
+    }
+    img.onerror = () => {
+      window.clearTimeout(timer)
+      resolve(null)
+    }
+    img.src = url
+  })
+}
+
+/** 真正的取色实现：缩图 → 过滤过暗/过灰 → 色相分桶 → 取每桶代表色 */
+function analyze(img: HTMLImageElement): CoverPalette | null {
+  try {
+    const N = 32
+    const canvas = document.createElement('canvas')
+    canvas.width = N
+    canvas.height = N
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (!ctx) return null
+    ctx.drawImage(img, 0, 0, N, N)
+    const { data } = ctx.getImageData(0, 0, N, N)
+
+    type Bucket = { weight: number; r: number; g: number; b: number }
+    const buckets = new Map<number, Bucket>()
+
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3]
+      if (a < 180) continue // 透明像素不算
+      const r = data[i]
+      const g = data[i + 1]
+      const b = data[i + 2]
+      const [h, s, l] = rgbToHsl(r, g, b)
+      // 剔除过暗、过亮、灰（没有色相，做背景很脏）
+      if (l < 0.1 || l > 0.92) continue
+      if (s < 0.14) continue
+      const key = Math.floor(h / 24) // 15 个 24° 色相桶
+      const w = 1 + s * 2 // 越鲜艳权重越高
+      const bucket = buckets.get(key) ?? { weight: 0, r: 0, g: 0, b: 0 }
+      // 权重必须一致参与颜色和计数，否则算出来的颜色会明显偏暗
+      bucket.weight += w
+      bucket.r += r * w
+      bucket.g += g * w
+      bucket.b += b * w
+      buckets.set(key, bucket)
+    }
+
+    const ranked = [...buckets.entries()]
+      .sort((a, b) => b[1].weight - a[1].weight)
+      .slice(0, 5)
+      .map(([, v]) =>
+        // 按同一个权重做加权平均
+        hslBoost(v.r / v.weight, v.g / v.weight, v.b / v.weight),
+      )
+
+    if (!ranked.length) return null
+    return { colors: ranked, dominant: ranked[0] }
+  } catch {
+    // 跨域未授权 / 画布被污染都会走这里
+    return null
+  }
+}
+
+/** 取封面主色；命中缓存直接返回 */
+export async function coverPalette(url: string | undefined | null): Promise<CoverPalette | null> {
+  if (!url) return null
+  const cached = CACHE.get(url)
+  if (cached) return cached
+
+  const lsKey = LS_PREFIX + hashKey(url)
+  try {
+    const raw = localStorage.getItem(lsKey)
+    if (raw) {
+      const parsed = JSON.parse(raw) as CoverPalette
+      if (parsed?.colors?.length) {
+        CACHE.set(url, parsed)
+        return parsed
+      }
+    }
+  } catch {
+    /* 忽略损坏的缓存 */
+  }
+
+  const img = await loadImage(url)
+  const result = img ? analyze(img) : null
+
+  if (result) {
+    CACHE.set(url, result)
+    try {
+      localStorage.setItem(lsKey, JSON.stringify(result))
+    } catch {
+      /* 容量不足就只放内存 */
+    }
+  }
+  return result
+}
+
+/** 缓存里同步取（用于首帧渲染，避免闪一下默认色） */
+export function paletteSync(url: string | undefined | null): CoverPalette | null {
+  if (!url) return null
+  return CACHE.get(url) ?? null
+}
