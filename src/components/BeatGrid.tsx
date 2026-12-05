@@ -51,10 +51,11 @@ export default function BeatGrid({ songId, duration }: { songId: string; duratio
       for (let i = 0; i < map.beats.length; i++) {
         const x = Math.round((map.beats[i] / duration) * w) + 0.5
         if (x < 0 || x > w) continue
+        // 只画偶数拍：4 分钟的歌每拍一条会密到发糊（约 2px 一条）
         const bar = i % 4 === 0
-        // 每小节亮一档，其余压得很淡，避免波形被网格盖住
-        ctx.fillStyle = bar ? 'rgba(245,247,251,0.26)' : 'rgba(245,247,251,0.1)'
-        ctx.fillRect(x, bar ? 0 : h * 0.18, 1, bar ? h : h * 0.64)
+        if (!bar && i % 2 === 1) continue
+        ctx.fillStyle = bar ? 'rgba(245,247,251,0.3)' : 'rgba(245,247,251,0.1)'
+        ctx.fillRect(x, bar ? 0 : h * 0.2, 1, bar ? h : h * 0.6)
       }
     }
     draw()

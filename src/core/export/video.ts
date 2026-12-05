@@ -2,6 +2,7 @@ import type { Mark, Song } from '../lyrics/types'
 import type { Preset } from '../preset/types'
 import { paletteFromImage, veilRgb, hexRgb } from '../bg/palette'
 import { ART_ZOOM, coverToScreen } from '../bg/geom'
+import { estimateCharTimes, litCountAt } from '../lyrics/timing'
 import { cameraAt } from '../bg/camera'
 import { buildStars, drawStars } from '../bg/starRiver'
 import { energyFor, beatAt } from '../audio/energy'
@@ -223,10 +224,11 @@ function drawPlate(
   const cx = W * 0.52
   const cy = H * 0.46
   ctx.save()
-  ctx.globalAlpha = amount * 0.3
+  // 与 .stage-plate 对齐：0.24 × 强度，模糊 6px
+  ctx.globalAlpha = amount * 0.24
   ctx.translate(cx, cy)
   ctx.rotate((-6 * Math.PI) / 180)
-  ctx.filter = 'blur(2.5px) saturate(1.1) brightness(0.88)'
+  ctx.filter = 'blur(6px) saturate(1.08) brightness(0.86)'
   const r = side * 0.05
   ctx.beginPath()
   ctx.roundRect(-side / 2, -side / 2, side, side, r)
@@ -466,7 +468,9 @@ export function drawFrame(
     const state = i === idx ? 'now' : i < idx ? 'past' : 'future'
     const color =
       state === 'now' ? p.lyric.nowColor : state === 'past' ? p.lyric.pastColor : p.lyric.futureColor
-    const size = p.font.size * (state === 'now' ? p.lyric.activeScale : 0.92)
+    // 3D 舞台的平面近似：离当前行越远，字号略微收一点（屏幕上靠 translateZ + perspective 实现）
+    const dist = Math.min(6, Math.abs(i - idx))
+    const size = p.font.size * (state === 'now' ? p.lyric.activeScale : 0.92 - dist * 0.012)
     const alpha = state === 'now' ? 1 : p.lyric.dimOpacity
 
     // 上下淡出遮罩
@@ -502,6 +506,18 @@ export function drawFrame(
       }
     }
 
+    // 逐字点亮的读头：和屏幕上同一套估算，成片里也能看到「唱到哪儿了」
+    const litTimes =
+      state === 'now' && p.lyric.lit
+        ? estimateCharTimes(
+            line.text,
+            line.t + offset,
+            (line.end ?? song.lines[i + 1]?.t ?? line.t + 3) + offset,
+            line.wordT,
+          )
+        : null
+    const litCount = litTimes ? litCountAt(litTimes, time) : Infinity
+
     let cx = ox
     for (let ci = 0; ci < chars.length; ci++) {
       const ch = chars[ci]
@@ -510,7 +526,7 @@ export function drawFrame(
       if ('letterSpacing' in ctx) (ctx as any).letterSpacing = `${p.font.letterSpacing * size}px`
       const cw = ctx.measureText(ch).width + p.font.letterSpacing * size
 
-      const drawColor = hit ? hit.color : color
+      const drawColor = hit ? hit.color : ci >= litCount ? withAlpha(color, 0.32) : color
       if (hit) {
         ctx.save()
         if (p.rhyme.glow > 0) {

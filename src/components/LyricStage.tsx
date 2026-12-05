@@ -6,6 +6,7 @@ import type { LineTag, SchemeAnalysis } from '../core/rhyme/scheme'
 import { composeMarks } from '../core/export/compose'
 import { usePlayer } from '../state/player'
 import { seekTo } from '../state/wave'
+import { estimateCharTimes, litCountAt } from '../core/lyrics/timing'
 import { usePreset } from '../state/preset'
 import { eraseChar, paintChar, useAnnotations } from '../state/annotations'
 import MarkToolbar from './MarkToolbar'
@@ -323,43 +324,41 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
     }
   }, [idx, song.id, preset.rhyme.pop])
 
-  // 逐字点亮：行级 LRC 没有逐字时间，这里按「行内字符数均分」近似，
-  // 有逐字时间的话（song.lines[i].wordT）会被优先使用。
-  // 只改 color，不和进场动画抢 opacity（那个是 GSAP 内联的）。
+  // 逐字点亮：行级 LRC 没有逐字时间，按「发音单元」估算（见 core/lyrics/timing.ts）。
+  // 只改 color / text-shadow，不和进场动画抢 opacity（那个是 GSAP 内联的）。
   useEffect(() => {
-    if (staticMode()) return
-    const repeat = preset.lyric.lit ?? true
-    if (!repeat) return
-    const track = trackRef.current
-    const lineEl = track?.children[idx] as HTMLElement | undefined
+    if (staticMode() || !(preset.lyric.lit ?? true)) return
+    const lineEl = trackRef.current?.children[idx] as HTMLElement | undefined
     if (!lineEl) return
     const chars = Array.from(lineEl.querySelectorAll<HTMLElement>('.ch'))
     if (chars.length < 2) return
 
     const line = song.lines[idx]
-    const start = (line?.t ?? 0) + usePlayer.getState().offset
+    const off = usePlayer.getState().offset
+    const start = (line?.t ?? 0) + off
     const next = song.lines[idx + 1]?.t
-    const end = next != null ? next + usePlayer.getState().offset : start + 3
-    const span = Math.max(0.4, end - start)
-    const wordT = line?.wordT
+    const end = (line?.end ?? next ?? start + 3) + off
+    const times = estimateCharTimes(line?.text ?? '', start, end, line?.wordT)
 
     let raf = 0
     let lit = -1
+    let head = -1
     const paint = (count: number) => {
       for (let i = 0; i < chars.length; i++) {
         chars[i].style.color = i < count ? '' : 'rgba(245,247,251,0.3)'
       }
+      // 读头：刚唱过的那一个字带一点光，扫过去才像「正在唱」
+      if (head >= 0 && head < chars.length) {
+        chars[head].style.textShadow = ''
+      }
+      head = count - 1
+      if (head >= 0) {
+        chars[head].style.textShadow = '0 0 16px rgba(255,255,255,0.4)'
+      }
     }
     const tick = () => {
       raf = requestAnimationFrame(tick)
-      const t = usePlayer.getState().time
-      let count = 0
-      if (wordT && wordT.length === chars.length) {
-        for (let i = 0; i < chars.length; i++) if (wordT[i] + usePlayer.getState().offset <= t) count++
-      } else {
-        const p = (t - start) / span
-        count = Math.max(0, Math.min(chars.length, Math.floor(p * chars.length + 0.0001)))
-      }
+      const count = litCountAt(times, usePlayer.getState().time)
       if (count !== lit) {
         lit = count
         paint(count)
@@ -368,7 +367,10 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
     tick()
     return () => {
       cancelAnimationFrame(raf)
-      for (const c of chars) c.style.color = ''
+      for (const c of chars) {
+        c.style.color = ''
+        c.style.textShadow = ''
+      }
     }
   }, [idx, song.id, preset.lyric.lit])
 

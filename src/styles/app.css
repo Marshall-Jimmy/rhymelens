@@ -2764,9 +2764,9 @@ input {
   background-size: cover;
   background-position: center;
   border-radius: 24px;
-  opacity: calc(var(--plate-op, 0.35) * 0.3);
+  opacity: calc(var(--plate-op, 0.35) * 0.24);
   /* 略微发虚：贴纸感来自「太清楚 + 边缘太硬」，虚一点才像背板 */
-  filter: blur(2.5px) saturate(1.1) brightness(0.88);
+  filter: blur(6px) saturate(1.08) brightness(0.86);
   transform: translate(-50%, -50%) rotate(-6deg) scale(1.02);
   box-shadow:
     0 50px 110px -50px rgba(0, 0, 0, 0.95),
