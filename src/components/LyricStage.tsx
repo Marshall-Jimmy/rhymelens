@@ -206,11 +206,14 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
   }, [])
 
   // 滚动跟随：quickTo 复用同一个 tween，避免每次换句都新建实例
-  const yToRef = useRef<ReturnType<typeof gsap.quickTo> | null>(null)
+  const yToRef = useRef<{ fn: ReturnType<typeof gsap.quickTo>; dur: number } | null>(null)
+  // 上一次的行号，用来判断是「正常换句」还是「拖动/点击大跨度跳转」
+  const lastIdxRef = useRef(0)
   // 曲目变了要重新绑定目标元素
   useEffect(() => {
-    yToRef.current?.tween.kill()
+    yToRef.current?.fn.tween.kill()
     yToRef.current = null
+    lastIdxRef.current = 0
   }, [song.id])
   useEffect(() => {
     const el = trackRef.current
@@ -221,12 +224,21 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
       gsap.set(el, { y })
       return
     }
-    if (!yToRef.current) {
-      yToRef.current = gsap.quickTo(el, 'y', { duration: 0.72, ease: 'power3.out' })
+    // 跳跃超过 3 行（点歌词/拖波形）时用短时长，跟随更跟手；
+    // 正常换句用长一点，滚动更从容。
+    const jump = Math.abs(idx - lastIdxRef.current) > 3
+    lastIdxRef.current = idx
+    const dur = jump ? 0.26 : 0.7
+    if (!yToRef.current || yToRef.current.dur !== dur) {
+      yToRef.current?.fn.tween.kill()
+      yToRef.current = {
+        fn: gsap.quickTo(el, 'y', { duration: dur, ease: jump ? 'power2.out' : 'power3.out' }),
+        dur,
+      }
     }
-    yToRef.current(y)
+    yToRef.current.fn(y)
   }, [idx, song.id, lineHeight])
-  useEffect(() => () => { yToRef.current?.tween.kill() }, [])
+  useEffect(() => () => { yToRef.current?.fn.tween.kill() }, [])
 
   // 窗口尺寸变化后重新对齐
   useEffect(() => {

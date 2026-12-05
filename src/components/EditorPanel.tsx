@@ -703,7 +703,13 @@ export default function EditorPanel({
                 {fastBusy ? fastProgress?.message || '导出中…' : fastCap === null ? '仅桌面版可用' : '快速导出 MP4'}
               </button>
               {fastProgress && (
-                <div className="set-progress"><span style={{ width: `${Math.round(fastProgress.ratio * 100)}%` }} /></div>
+                <div
+                  className="set-progress"
+                  data-phase={fastProgress.ratio < 0.6 ? 'render' : 'encode'}
+                  title={fastProgress.ratio < 0.6 ? '离屏渲染' : 'ffmpeg 编码'}
+                >
+                  <span style={{ width: `${Math.round(fastProgress.ratio * 100)}%` }} />
+                </div>
               )}
               <div className="fx__note">
                 {fastCap?.available

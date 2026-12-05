@@ -2488,3 +2488,11 @@ input {
     animation: none;
   }
 }
+
+/* A4：导出两段进度用不同颜色区分（渲染 / 编码） */
+.set-progress[data-phase="render"] span {
+  background: linear-gradient(90deg, #ff4d5e, #ffc44d);
+}
+.set-progress[data-phase="encode"] span {
+  background: linear-gradient(90deg, #7b61ff, #4aa6ff);
+}
