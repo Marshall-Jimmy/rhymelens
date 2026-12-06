@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Marshall-Jimmy/rhymelens/releases"><img alt="version" src="https://img.shields.io/badge/version-0.1.0-ff4d5e"></a>
+  <a href="https://github.com/Marshall-Jimmy/rhymelens/releases"><img alt="version" src="https://img.shields.io/badge/version-0.1.9-ff4d5e"></a>
   <a href="https://github.com/Marshall-Jimmy/rhymelens/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-4a9eff"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows-4a9eff">
   <img alt="stack" src="https://img.shields.io/badge/stack-Tauri%202%20%7C%20React%2018%20%7C%20Vite-7b61ff">
@@ -121,7 +121,17 @@ ffmpeg 已随安装包内置（`src-tauri/binaries/`），用户机器无需另�
 
 - **押韵引擎**（`src/core/rhyme/`）：中文用 `pinyin-pro` 整句取音（多音字靠上下文），拆声母 / 韵腹 / 韵尾，映射十三辙；英文用 CMU 发音词典（9433 词）取末元音 + 尾辅音。枚举每行 1~6 音节窗口，按「位置 → 音节数 → 正/斜」贪心配对，识别连押、隔句、跳押、句中押、重复句、变调、换韵、押韵行与韵式。双声 / 叠韵 / 顶真等诗词格律术语明确不计入说唱押韵。
 - **歌词时间轴**：导入曲目使用网易云官方 LRC 时间；内置样例逐帧校对。字形、颜色与波形完全由本地状态驱动。
-- **音源兜底**：官方增强接口 → [ByFuns](https://www.byfuns.top/zh-cn/APIdoc/1)（免密钥，VIP 曲目也能拿完整音源）→ Meting → 官方外链。可用 `NE_AUDIO_LEVEL=lossless node server/serve.mjs` 切换音质档位，或用 `NETEASE_COOKIE="MUSIC_U=..." node server/serve.mjs` 使用自己的账号（Cookie 只在进程环境，不落盘）。
+- **音源兜底**：官方增强接口 → 官方外链 → 自定义端点（可选）→ ByFuns → Meting。
+  可用 `NE_AUDIO_LEVEL=lossless node server/serve.mjs` 切换音质档位，或用 `NETEASE_COOKIE="MUSIC_U=..." node server/serve.mjs` 使用自己的账号（Cookie 只在进程环境，不落盘）。
+  公共解析站稳定性差（2026-12 实测 ByFuns / Meting 大面积失效），**VIP、下架或版权受限曲目没有登录态时任何公开接口都拿不到完整音源**。真要稳定播这些歌，自己部署一个解析服务再指给它：
+  `NE_CUSTOM_API="http://127.0.0.1:3000/song/url/v1?id={id}&level=exhigh" node server/serve.mjs`
+  （支持 NeteaseCloudMusicApi / api-enhanced；返回纯直链或 `{url}` / `{data:{url}}` JSON，`{id}` 是占位符。）
+- **扫码登录（推荐）**：顶栏点「登录」，用手机网易云 App 扫码并在手机确认。登录态本地持久化（网页版存 `.netease-cookie`，桌面版存应用数据目录），重启自动恢复。登录后：
+  - 「我的歌单」标签直接列出你的歌单（含私密），点一下就导入；
+  - 官方接口给 320kbps 高音质，有权限的 VIP 曲目也能完整播放。
+  - 账号风险由使用者自行承担；扫码走网易云官方 eapi，登录态不上传、不入库。
+  - 命令行也可扫码：`node tools/netease_login.mjs`（`--check` 查状态）。
+  - 桌面版通过内建本地代理（`127.0.0.1:17823`）走同一套接口，两版行为一致。
 - **封面代理**：`/ne/cover?url=` 只转发网易云图床（`*.music.126.net` 白名单），用于让 canvas 能读取封面像素做取色；不是通用代理。
 - **歌词焦点景深**：离当前行越远，字号略微缩小、透明度略微降低（不做模糊，模糊反而难读）；
   当前行再叠加预设的放大倍数与光晕。
@@ -153,7 +163,7 @@ releases/           打包产物（每个版本便携版 + 安装版，保留最
 1. 更新 `package.json` 与 `src-tauri/tauri.conf.json` 里的 `version`；
 2. `npm run package`（需要更新签名私钥，默认在仓库外的 `.rhymelens-keys/rhymelens.key`，
    可用 `TAURI_SIGNING_PRIVATE_KEY` 覆盖；**私钥丢失后已安装用户将无法收到更新**）；
-3. 把 `releases/v<版本>/` 里的全部文件上传到新的 GitHub Release；
+3. `node tools/release.mjs` 创建 Release 并上传全部 assets（幂等，可重跑）；
 4. `node tools/push.mjs "chore: release vX.Y.Z"` 推送源码。
 
 `latest.json` 里的下载地址指向该 Release，公钥写在 `tauri.conf.json`，私钥绝不入库。

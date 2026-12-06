@@ -15,7 +15,17 @@
  */
 import https from 'node:https'
 import http from 'node:http'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { URL } from 'node:url'
+import {
+  createLoginSession,
+  checkLoginSession,
+  getAccount,
+  getUserPlaylists,
+  isLoggedInCookie,
+} from './netease_auth.mjs'
 
 const NE = 'https://music.163.com'
 const UA =
@@ -28,11 +38,45 @@ const BYFUNS = 'https://api.byfuns.top/1/'
 const BYFUNS_LEVEL = process.env.NE_AUDIO_LEVEL || 'exhigh'
 
 /**
+ * 自定义音源解析端点（可选，优先级仅次于官方 enhance）。
+ * 公共解析站经常整体失效（2026-12 实测 ByFuns 504 / Meting 全空），
+ * 若你自己部署了 NeteaseCloudMusicApiEnhanced / api-enhanced / NeteaseCloudMusicApi，
+ * 填它的歌曲 URL 接口模板即可，用 {id} 作占位符。支持两种返回：
+ *   - 纯文本直链（http(s)://...）
+ *   - JSON：{ url } / { data: { url } } / { data: [{ url }] }
+ * 例：NE_CUSTOM_API="http://127.0.0.1:3000/song/url/v1?id={id}&level=exhigh" node server/serve.mjs
+ */
+const CUSTOM_API = process.env.NE_CUSTOM_API || ''
+
+/**
  * 可选：设置自己的网易云 Cookie（至少含 MUSIC_U）后，官方接口会优先返回该账号有权的高质量音源。
- * 不设也能用：ByFuns 兜底通常能拿到 VIP 完整音源，再退一步才是 Meting 的 30 秒试听。
+ * 不设也能用：官方 enhance + outer 双路通常够用；VIP/下架曲目则需要登录态或自定义解析端点。
  * 例：NETEASE_COOKIE="MUSIC_U=xxx; __csrf=yyy" node server/serve.mjs
  */
-const NE_COOKIE = process.env.NETEASE_COOKIE || ''
+/**
+ * 登录态来源优先级：环境变量 > 本地 .netease-cookie（扫码登录写入）。
+ * .netease-cookie 已 gitignore，只存本地，不上传。
+ */
+const COOKIE_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.netease-cookie')
+function loadCookie() {
+  if (process.env.NETEASE_COOKIE) return process.env.NETEASE_COOKIE
+  try {
+    if (fs.existsSync(COOKIE_FILE)) return fs.readFileSync(COOKIE_FILE, 'utf8').trim()
+  } catch {
+    /* 读不到就当未登录 */
+  }
+  return ''
+}
+// 用 let：扫码登录成功后可运行时更新，不必重启服务
+let NE_COOKIE = loadCookie()
+function setCookie(cookie) {
+  NE_COOKIE = cookie
+  try {
+    fs.writeFileSync(COOKIE_FILE, cookie, 'utf8')
+  } catch {
+    /* 写失败不影响本次会话 */
+  }
+}
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -52,7 +96,9 @@ function request(target, options = {}, redirectLeft = MAX_REDIRECT) {
     const headers = {
       'User-Agent': UA,
       Accept: '*/*',
-      ...(u.hostname === 'music.163.com' ? { Referer: `${NE}/` } : {}),
+      ...(u.hostname === 'music.163.com' || u.hostname.endsWith('.music.126.net')
+        ? { Referer: `${NE}/` }
+        : {}),
       ...options.headers,
     }
     const req = mod.request(
@@ -142,23 +188,30 @@ function looksLikeAudio(res) {
   return len > 100_000
 }
 
-/** POST 调官方增强接口，拿完整音源地址 */
+/** POST 调官方增强接口，拿完整音源地址；带登录态时支持高音质档位 */
 async function officialAudioUrl(id) {
-  const body = `ids=${encodeURIComponent(JSON.stringify([Number(id)]))}&level=standard&encodeType=mp3`
-  const { res } = await request(`${NE}/api/song/enhance/player/url/v1`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'Content-Length': Buffer.byteLength(body),
-      ...(NE_COOKIE ? { Cookie: NE_COOKIE } : {}),
-    },
-    body,
-  })
-  const raw = await readBody(res, 2 * 1024 * 1024)
-  const j = JSON.parse(raw.toString('utf-8'))
-  const item = j?.data?.[0]
-  if (item?.code === 200 && item?.url) return item.url
-  throw new Error(`官方无可用音源（code ${item?.code ?? j?.code}）`)
+  const levels = NE_COOKIE
+    ? [process.env.NE_AUDIO_LEVEL || 'exhigh', 'standard'] // 登录态：先高音质，失败退标准
+    : ['standard'] // 未登录只有标准档
+  const lastErr = []
+  for (const level of levels) {
+    const body = `ids=${encodeURIComponent(JSON.stringify([Number(id)]))}&level=${level}&encodeType=mp3`
+    const { res } = await request(`${NE}/api/song/enhance/player/url/v1`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': Buffer.byteLength(body),
+        ...(NE_COOKIE ? { Cookie: NE_COOKIE } : {}),
+      },
+      body,
+    })
+    const raw = await readBody(res, 2 * 1024 * 1024)
+    const j = JSON.parse(raw.toString('utf-8'))
+    const item = j?.data?.[0]
+    if (item?.code === 200 && item?.url) return item.url
+    lastErr.push(`${level}:code ${item?.code ?? j?.code}`)
+  }
+  throw new Error(`官方无可用音源（${lastErr.join(', ')}）`)
 }
 
 /**
@@ -181,13 +234,58 @@ async function resolveAudio(id, reqHeaders) {
     failures.push('official:' + e.message)
   }
 
-  // ② ByFuns：免密钥解析，VIP 曲目常能拿到完整音源（优于 Meting 的试听）
+  // ② 官方外链：稳定、无第三方依赖，302 直接落到网易云 CDN。
+  //    第三方解析站经常整体失效（2026-12 实测 ByFuns 504 / Meting 全空），
+  //    把它提到兜底链第二位，官方增强接口失败时能立刻接上，不必先等第三方超时。
+  //    VIP 曲目这里可能只给试听片段，但至少「能响」，比卡死强。
   try {
-    const info = await request(`${BYFUNS}?id=${encodeURIComponent(id)}&level=${BYFUNS_LEVEL}`)
+    const hit = await request(`${NE}/song/media/outer/url?id=${id}.mp3`, { headers: forward })
+    if (looksLikeAudio(hit.res)) return { res: hit.res, source: 'outer' }
+    hit.res.resume()
+    failures.push('outer:no-audio')
+  } catch (e) {
+    failures.push('outer:' + e.message)
+  }
+
+  // ③ 自定义解析端点（用户自建 api-enhanced 等）：VIP/下架曲目的真正解法。
+  if (CUSTOM_API) {
+    try {
+      const target = CUSTOM_API.replace('{id}', encodeURIComponent(id))
+      const info = await request(target, { timeout: 10000 })
+      const raw = (await readBody(info.res, 2 * 1024 * 1024)).toString('utf-8').trim()
+      let direct = ''
+      if (/^https?:\/\//.test(raw)) {
+        direct = raw
+      } else {
+        try {
+          const j = JSON.parse(raw)
+          direct =
+            j?.url || j?.data?.url || j?.data?.[0]?.url ||
+            (typeof j?.data === 'string' && /^https?:\/\//.test(j.data) ? j.data : '')
+        } catch {
+          /* 非 JSON 也非直链，忽略 */
+        }
+      }
+      if (/^https?:\/\//.test(direct)) {
+        const hit = await request(direct, { headers: forward, timeout: 12000 })
+        if (looksLikeAudio(hit.res)) return { res: hit.res, source: 'custom' }
+        hit.res.resume()
+        failures.push('custom:no-audio')
+      } else {
+        failures.push('custom:bad-response')
+      }
+    } catch (e) {
+      failures.push('custom:' + e.message)
+    }
+  }
+
+  // ④ ByFuns：免密钥解析，VIP 曲目常能拿到完整音源。短超时，挂了就快速跳过。
+  try {
+    const info = await request(`${BYFUNS}?id=${encodeURIComponent(id)}&level=${BYFUNS_LEVEL}`, { timeout: 6000 })
     const raw = await readBody(info.res, 64 * 1024)
     const direct = raw.toString('utf-8').trim()
     if (/^https?:\/\//.test(direct)) {
-      const hit = await request(direct, { headers: forward })
+      const hit = await request(direct, { headers: forward, timeout: 8000 })
       if (looksLikeAudio(hit.res)) return { res: hit.res, source: 'byfuns' }
       hit.res.resume()
       failures.push('byfuns:no-audio')
@@ -198,24 +296,14 @@ async function resolveAudio(id, reqHeaders) {
     failures.push('byfuns:' + e.message)
   }
 
-  // ③ Meting：公共解析，VIP 曲目给 30 秒试听，至少能播
+  // ⑤ Meting：公共解析，VIP 曲目给 30 秒试听，最后兜底。同样短超时。
   try {
-    const hit = await request(METING + encodeURIComponent(id), { headers: forward })
+    const hit = await request(METING + encodeURIComponent(id), { headers: forward, timeout: 6000 })
     if (looksLikeAudio(hit.res)) return { res: hit.res, source: 'meting' }
     hit.res.resume()
     failures.push('meting:no-audio')
   } catch (e) {
     failures.push('meting:' + e.message)
-  }
-
-  // ④ 官方外链：部分老歌仍能直出
-  try {
-    const hit = await request(`${NE}/song/media/outer/url?id=${id}.mp3`, { headers: forward })
-    if (looksLikeAudio(hit.res)) return { res: hit.res, source: 'outer' }
-    hit.res.resume()
-    failures.push('outer:no-audio')
-  } catch (e) {
-    failures.push('outer:' + e.message)
   }
 
   throw new Error(failures.join(' | '))
@@ -239,6 +327,76 @@ export function createNeHandler() {
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204, CORS).end()
+      return
+    }
+
+    // ---------- 扫码登录 ----------
+    // 生成二维码（返回 data URL，前端直接 <img src>）
+    if (p === '/login/qr') {
+      try {
+        const r = await createLoginSession()
+        // 二维码 session 的 cookie 不该被长缓存
+        res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify(r))
+      } catch (e) {
+        if (!res.headersSent) res.writeHead(502, CORS)
+        res.end('login qr failed: ' + (e?.message || 'unknown'))
+      }
+      return
+    }
+    // 轮询扫码状态；成功时写入 cookie 并即时生效
+    if (p === '/login/check') {
+      const key = parsed.searchParams.get('key') || ''
+      if (!key) {
+        res.writeHead(400, CORS).end('missing key')
+        return
+      }
+      try {
+        const r = await checkLoginSession(key)
+        if (r.code === 803 && r.cookie) setCookie(r.cookie)
+        res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify(r))
+      } catch (e) {
+        if (!res.headersSent) res.writeHead(502, CORS)
+        res.end('login check failed: ' + (e?.message || 'unknown'))
+      }
+      return
+    }
+    // 当前登录状态
+    if (p === '/login/status') {
+      try {
+        const account = isLoggedInCookie(NE_COOKIE) ? await getAccount(NE_COOKIE) : null
+        res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ loggedIn: !!account, account }))
+      } catch (e) {
+        res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ loggedIn: false, account: null }))
+      }
+      return
+    }
+    // 退出登录：清内存 + 删文件
+    if (p === '/login/logout') {
+      NE_COOKIE = ''
+      try {
+        if (fs.existsSync(COOKIE_FILE)) fs.unlinkSync(COOKIE_FILE)
+      } catch {
+        /* ignore */
+      }
+      res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+      res.end(JSON.stringify({ ok: true }))
+      return
+    }
+    // 我的歌单（带登录态可见私有歌单）
+    if (p === '/login/playlists') {
+      try {
+        const uid = parsed.searchParams.get('uid') || ''
+        const list = await getUserPlaylists(NE_COOKIE, uid)
+        res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ code: 200, playlists: list }))
+      } catch (e) {
+        if (!res.headersSent) res.writeHead(502, CORS)
+        res.end('playlists failed: ' + (e?.message || 'unknown'))
+      }
       return
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "rhymelens"
-version = "0.1.8"
+version = "0.1.9"
 description = "RhymeLens — rap rhyme analysis and visualization"
 authors = ["RhymeLens"]
 license = "MIT"
@@ -20,6 +20,11 @@ serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-updater = "^2"
 tauri-plugin-dialog = "^2"
+
+# 本地网易云代理：HTTP 客户端 + AES/MD5（eapi 扫码登录）
+reqwest = { version = "0.12", features = ["blocking"] }
+aes = "0.8"
+md-5 = "0.10"
 
 [profile.release]
 codegen-units = 1

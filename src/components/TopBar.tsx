@@ -5,18 +5,23 @@ import EditorPanel from './EditorPanel'
 import { usePreset } from '../state/preset'
 import WindowControls from './WindowControls'
 import { inTauri, showMiniWindow } from '../core/mini/bridge'
+import { useAuth } from '../state/auth'
 
 /** 顶栏只放品牌与操作；当前曲目入口在底部播放条 */
 export default function TopBar({
   song,
   scheme,
   onImport,
+  onAccount,
 }: {
   song: Song
   scheme: SchemeAnalysis | null
   onImport: () => void
+  onAccount: () => void
 }) {
   const panelOpen = usePreset((s) => s.panelOpen)
+  const account = useAuth((s) => s.account)
+  const loggedIn = useAuth((s) => s.loggedIn)
   const setPanelOpen = usePreset((s) => s.setPanelOpen)
   const editMode = usePreset((s) => s.editMode)
   const setEditMode = usePreset((s) => s.setEditMode)
@@ -62,6 +67,18 @@ export default function TopBar({
             迷你窗
           </button>
         )}
+        <button
+          className="topbar__account"
+          data-on={loggedIn}
+          onClick={onAccount}
+          title={loggedIn ? `网易云账号：${account?.nickname || ''}` : '扫码登录网易云'}
+        >
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <circle cx="8" cy="5.4" r="2.7" />
+            <path d="M2.8 14c.4-2.7 2.5-4.2 5.2-4.2s4.8 1.5 5.2 4.2" strokeLinecap="round" />
+          </svg>
+          {loggedIn ? (account?.nickname || '已登录') : '登录'}
+        </button>
         <button className="topbar__import" onClick={onImport}>
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7">
             <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7" strokeLinecap="round" />

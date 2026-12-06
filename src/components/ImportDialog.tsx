@@ -16,8 +16,15 @@ const fmt = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '
 
 type Progress = { done: number; total: number }
 
-export default function ImportDialog({ onClose }: { onClose: () => void }) {
-  const [input, setInput] = useState('')
+export default function ImportDialog({
+  onClose,
+  initialId,
+}: {
+  onClose: () => void
+  /** 从「我的歌单」带入的歌单 ID，进入后自动解析 */
+  initialId?: string
+}) {
+  const [input, setInput] = useState(initialId || '')
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
   const [pl, setPl] = useState<NePlaylist | null>(null)
@@ -63,6 +70,26 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
       setLoading(false)
     }
   }
+
+  // 从「我的歌单」带入时自动解析一次
+  useEffect(() => {
+    if (!initialId) return
+    let alive = true
+    setLoading(true)
+    setErr('')
+    fetchPlaylist(initialId)
+      .then((next) => {
+        if (!alive) return
+        setPl(next)
+        setVisibleCount(80)
+        if (!next.tracks.length) setErr('这个歌单是空的，或被设成了私密')
+      })
+      .catch((e: any) => alive && setErr(e?.message ?? '拉取失败'))
+      .finally(() => alive && setLoading(false))
+    return () => {
+      alive = false
+    }
+  }, [initialId])
 
   const mark = (id: number, on: boolean) =>
     setBusy((prev) => {

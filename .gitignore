@@ -78,3 +78,7 @@ cleanup_images_report.txt
 
 # 项目交接文档（本地记忆，不上传 GitHub）
 /HANDOFF.md
+
+# 网易云登录态（本地密钥，绝不入库）
+/.netease-cookie
+/qrcode_login.png

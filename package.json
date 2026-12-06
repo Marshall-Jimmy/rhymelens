@@ -1,7 +1,7 @@
 {
   "name": "rhymelens",
   "private": true,
-  "version": "0.1.8",
+  "version": "0.1.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -21,6 +21,7 @@
     "@tauri-apps/plugin-updater": "^2.14.1",
     "gsap": "^3.12.5",
     "pinyin-pro": "^3.29.5",
+    "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "virtua": "^0.44.3",

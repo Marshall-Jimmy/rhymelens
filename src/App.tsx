@@ -11,10 +11,12 @@ import TopBar from './components/TopBar'
 import LyricStage from './components/LyricStage'
 import Transport from './components/Transport'
 import ImportDialog from './components/ImportDialog'
+import LoginDialog from './components/LoginDialog'
 import MiniBridge from './components/MiniBridge'
 import { showMiniWindow } from './core/mini/bridge'
 import { usePreset } from './state/preset'
 import { useUpdater } from './state/updater'
+import { useAuth } from './state/auth'
 
 const isStatic = () => typeof location !== 'undefined' && location.search.includes('static')
 
@@ -26,9 +28,23 @@ export default function App() {
   const panelOpen = usePreset((s) => s.panelOpen)
   const setPanelOpen = usePreset((s) => s.setPanelOpen)
   const [importOpen, setImportOpen] = useState(false)
+  const [loginOpen, setLoginOpen] = useState(false)
+  const [presetPlaylistId, setPresetPlaylistId] = useState<string | undefined>(undefined)
 
   // 统一交互动效：只装一次，卸载时清理所有 tween 与 observer
   useEffect(() => installUiMotion(), [])
+
+  // 启动时拉取网易云登录态（本地持久化 cookie，过期会自动显示未登录）
+  useEffect(() => {
+    void useAuth.getState().refresh()
+  }, [])
+
+  // 从「我的歌单」选中后，关登录弹窗、开导入弹窗并预填 ID
+  const openPlaylist = (id: string) => {
+    setLoginOpen(false)
+    setPresetPlaylistId(id)
+    setImportOpen(true)
+  }
 
   // 按用户设置检查更新：关闭 / 启动 / 每天一次
   useEffect(() => {
@@ -228,7 +244,15 @@ export default function App() {
       <MiniBridge />
       <Background cover={song.cover} songId={song.id} />
       <div className="app" ref={rootRef}>
-        <TopBar song={song} scheme={scheme} onImport={() => setImportOpen(true)} />
+        <TopBar
+          song={song}
+          scheme={scheme}
+          onImport={() => {
+            setPresetPlaylistId(undefined)
+            setImportOpen(true)
+          }}
+          onAccount={() => setLoginOpen(true)}
+        />
         <main className="main">
           <LyricStage song={song} scheme={scheme} />
         </main>
@@ -239,7 +263,16 @@ export default function App() {
           onImport={() => setImportOpen(true)}
         />
       </div>
-      {importOpen && <ImportDialog onClose={() => setImportOpen(false)} />}
+      {importOpen && (
+        <ImportDialog
+          initialId={presetPlaylistId}
+          onClose={() => {
+            setImportOpen(false)
+            setPresetPlaylistId(undefined)
+          }}
+        />
+      )}
+      {loginOpen && <LoginDialog onClose={() => setLoginOpen(false)} onPickPlaylist={openPlaylist} />}
     </>
   )
 }

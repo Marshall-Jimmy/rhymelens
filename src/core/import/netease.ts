@@ -1,5 +1,6 @@
 import type { LyricLine, Song } from '../lyrics/types'
 import { extractSharedUrl, parseLrc, parsePlaylistId } from './lrc'
+import { apiFetch, hasApiBase, apiUrl } from './apiBase'
 
 const API = '/ne'
 
@@ -55,7 +56,7 @@ async function fetchTrackDetails(ids: number[]): Promise<NeTrack[]> {
     const batch = ids.slice(i, i + 100)
     if (!batch.length) continue
     try {
-      const r = await fetch(`${API}/api/v3/song/detail`, {
+      const r = await apiFetch(`${API}/api/v3/song/detail`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: 'c=' + encodeURIComponent(JSON.stringify(batch.map((id) => ({ id })))),
@@ -83,7 +84,7 @@ export async function resolvePlaylistId(input: string): Promise<string | null> {
   if (!url || !/^https?:\/\//i.test(url)) return null
   try {
     // 短链会变（同一个短码可能被改指向），别吃 10 分钟的缓存
-    const r = await fetch(`${API}/resolve?url=${encodeURIComponent(url)}&_=${Date.now()}`)
+    const r = await apiFetch(`${API}/resolve?url=${encodeURIComponent(url)}&_=${Date.now()}`)
     if (!r.ok) return null
     const j = await r.json()
     return j?.id || parsePlaylistId(j?.finalUrl || '')
@@ -93,7 +94,7 @@ export async function resolvePlaylistId(input: string): Promise<string | null> {
 }
 
 export async function fetchPlaylist(id: string): Promise<NePlaylist> {
-  const r = await fetch(`${API}/api/v6/playlist/detail?id=${encodeURIComponent(id)}`)
+  const r = await apiFetch(`${API}/api/v6/playlist/detail?id=${encodeURIComponent(id)}`)
   if (!r.ok) throw new Error(`歌单请求失败（HTTP ${r.status}）`)
   const j = await r.json()
   if (j?.code && j.code !== 200) throw new Error(j.message || `接口返回 ${j.code}`)
@@ -127,20 +128,20 @@ export async function fetchPlaylist(id: string): Promise<NePlaylist> {
 export async function fetchLyric(
   songId: number,
 ): Promise<{ lrc: string; translated: string }> {
-  const r = await fetch(`${API}/api/song/lyric?id=${songId}&lv=-1&kv=-1&tv=-1`)
+  const r = await apiFetch(`${API}/api/song/lyric?id=${songId}&lv=-1&kv=-1&tv=-1`)
   if (!r.ok) return { lrc: '', translated: '' }
   const j = await r.json()
   return { lrc: j?.lrc?.lyric ?? '', translated: j?.tlyric?.lyric ?? '' }
 }
 
 /**
- * 音源统一走本地解析端点，服务端按「官方增强 → Meting → 外链」依次兜底。
- * 桌面端没有本地服务时退回官方外链。
+ * 音源统一走代理解析端点（网页版同源服务 / 桌面版本地代理），
+ * 这样登录态和音质档位对两版一致。代理未就绪时退回官方外链。
  */
 export const audioUrl = (songId: number) =>
-  isDesktop
-    ? `https://music.163.com/song/media/outer/url?id=${songId}.mp3`
-    : `${API}/parse/audio?id=${songId}`
+  hasApiBase()
+    ? apiUrl(`${API}/parse/audio?id=${songId}`)
+    : `https://music.163.com/song/media/outer/url?id=${songId}.mp3`
 
 /**
  * 播放时再决定音源，不用存进 Song.audio 的那一刻写死。
