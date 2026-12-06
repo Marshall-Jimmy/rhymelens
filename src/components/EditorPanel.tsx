@@ -551,8 +551,8 @@ export default function EditorPanel({
                   />
                   <div className="set-hint">
                     {bgVideoName
-                      ? `当前：${bgVideoName}。视频不进预设（预设要能分享），换电脑需要重选。`
-                      : '选一段循环视频当背景（mp4/webm）。视频不入预设，只是在当前会话里用。'}
+                      ? `当前：${bgVideoName}。视频不进预设（预设要能分享），换电脑需要重选；高速导出会逐帧使用它。`
+                      : '选一段循环视频当背景（mp4/webm）。视频不入预设，只是在当前会话里用；高速导出会逐帧使用它。'}
                   </div>
                 </>
               )}

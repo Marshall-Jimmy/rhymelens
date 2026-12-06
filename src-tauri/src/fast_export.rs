@@ -82,6 +82,73 @@ pub fn fast_export_write_file(dir: String, name: String, bytes: Vec<u8>) -> Resu
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// 视频背景：把用户选的 mp4 抽成逐帧 JPEG。
+/// 用 `v%05d.jpg`，和歌词帧的 `f%05d.jpg` 不冲突。
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoExtractOpts {
+    pub dir: String,
+    /// 已写进临时目录的视频绝对路径
+    pub input: String,
+    pub fps: u32,
+    /// 从视频的第几秒开始（对应导出的 startAt）
+    pub from: f64,
+    pub duration: f64,
+}
+
+#[tauri::command]
+pub fn fast_export_extract_video(app: AppHandle, opts: VideoExtractOpts) -> Result<u32, String> {
+    let ffmpeg = find_ffmpeg(&app);
+    let input = PathBuf::from(&opts.input);
+    let pattern = Path::new(&opts.dir).join("v%05d.jpg");
+    let status = Command::new(ffmpeg)
+        .arg("-y")
+        .arg("-ss")
+        .arg(opts.from.to_string())
+        .arg("-i")
+        .arg(&input)
+        .arg("-t")
+        .arg(opts.duration.to_string())
+        .arg("-vf")
+        .arg(format!("fps={}", opts.fps))
+        .arg("-q:v")
+        .arg("3")
+        .arg(&pattern)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !status.status.success() {
+        let msg = String::from_utf8_lossy(&status.stderr);
+        return Err(format!("ffmpeg 抽帧失败: {}", &msg[..msg.len().min(300)]));
+    }
+    let count = fs::read_dir(&opts.dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with('v') && n.ends_with(".jpg")
+        })
+        .count() as u32;
+    Ok(count)
+}
+
+/// 按批次取回抽好的视频帧（比逐帧 IPC 少两个数量级的往返）。
+#[tauri::command]
+pub fn fast_export_video_batch(dir: String, start: u32, count: u32) -> Result<Vec<Vec<u8>>, String> {
+    let base = Path::new(&dir);
+    let mut out = Vec::with_capacity(count as usize);
+    for i in start..start + count {
+        // ffmpeg 的 %05d 从 1 开始计数，前端的帧下标从 0 开始
+        let path = base.join(format!("v{:05}.jpg", i + 1));
+        match fs::read(&path) {
+            Ok(b) => out.push(b),
+            Err(_) => break,
+        }
+    }
+    Ok(out)
+}
+
 /// 编码参数
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,6 +195,8 @@ pub async fn fast_export_encode(app: AppHandle, opts: EncodeOpts) -> Result<Stri
     let mut args: Vec<String> = vec![
         "-y".into(),
         "-framerate".into(), opts.fps.to_string(),
+        // 前端帧号从 0 开始；image2 默认从 1 开始，不写这句会丢掉第一帧
+        "-start_number".into(), "0".into(),
         "-i".into(), pattern.to_string_lossy().into_owned(),
     ];
     if let Some(audio) = &opts.audio {

@@ -1,6 +1,6 @@
 [package]
 name = "rhymelens"
-version = "0.1.5"
+version = "0.1.6"
 description = "RhymeLens — rap rhyme analysis and visualization"
 authors = ["RhymeLens"]
 license = "MIT"

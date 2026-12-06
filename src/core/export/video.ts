@@ -302,6 +302,8 @@ export function drawFrame(
   opts: RenderOpts,
   time: number,
   coverImg: HTMLImageElement | null,
+  /** 高速导出时由 Rust 抽帧提供的视频帧；不传就退回「取当前帧」 */
+  videoFrame?: CanvasImageSource | null,
 ) {
   const { song, preset, marks, tags, offset } = opts
   // 尺寸兜底：0 宽画布会让 drawImage 直接抛 InvalidStateError
@@ -336,23 +338,39 @@ export function drawFrame(
     ctx.fillStyle = `rgba(6,6,10,${clamp(p.bg.dim, 0, 1)})`
     ctx.fillRect(0, 0, W, H)
   } else if (p.bg.mode === 'video') {
-    // 视频背景：导出时取「当前那一帧」当静帧（逐帧 seek 视频会让导出慢一个量级），
-    // 面板里已经写明了这个限制。
+    // 视频背景：优先用 Rust 抽好的那一帧（逐帧可复现）；
+    // 没有的话（静帧导出 / 抽帧失败）退回取播放器当前帧。
     ctx.fillStyle = '#07080c'
     ctx.fillRect(0, 0, W, H)
     const vid = document.querySelector<HTMLVideoElement>('.stage-bg__art--video video')
-    if (vid && vid.videoWidth > 0) {
-      const cam = cameraAt(time, energyFor(song.id, wave.instance?.getDecodedData?.()), p.bg.camera, W)
-      const s0 = Math.max(W / vid.videoWidth, H / vid.videoHeight) * ART_ZOOM
-      const dw = vid.videoWidth * s0
-      const dh = vid.videoHeight * s0
-      ctx.save()
-      ctx.translate(W / 2 + cam.x, H / 2 + cam.y)
-      ctx.rotate((cam.rot * Math.PI) / 180)
-      ctx.scale(cam.scale, cam.scale)
-      ctx.globalAlpha = 0.92
-      ctx.drawImage(vid, -dw / 2, -dh / 2, dw, dh)
-      ctx.restore()
+    const source: CanvasImageSource | null =
+      videoFrame ?? (vid && vid.videoWidth > 0 ? vid : null)
+    if (source) {
+      const vw =
+        source instanceof HTMLImageElement
+          ? source.naturalWidth
+          : source instanceof ImageBitmap
+            ? source.width
+            : (source as HTMLVideoElement).videoWidth
+      const vh =
+        source instanceof HTMLImageElement
+          ? source.naturalHeight
+          : source instanceof ImageBitmap
+            ? source.height
+            : (source as HTMLVideoElement).videoHeight
+      if (vw > 0 && vh > 0) {
+        const cam = cameraAt(time, energyFor(song.id, wave.instance?.getDecodedData?.()), p.bg.camera, W)
+        const s0 = Math.max(W / vw, H / vh) * ART_ZOOM
+        const dw = vw * s0
+        const dh = vh * s0
+        ctx.save()
+        ctx.translate(W / 2 + cam.x, H / 2 + cam.y)
+        ctx.rotate((cam.rot * Math.PI) / 180)
+        ctx.scale(cam.scale, cam.scale)
+        ctx.globalAlpha = 0.92
+        ctx.drawImage(source, -dw / 2, -dh / 2, dw, dh)
+        ctx.restore()
+      }
     }
     // 视频同样要压一层遮罩，否则歌词在亮画面上读不出来
     const vr = veilRgb(coverImg ? coverPal(coverImg)?.dominant || '#4a6cff' : '#4a6cff')
