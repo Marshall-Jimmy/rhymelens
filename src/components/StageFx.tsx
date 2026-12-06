@@ -8,12 +8,13 @@
 import { useEffect, useRef } from 'react'
 import { hexRgb } from '../core/bg/palette'
 import { currentEnergy } from '../core/audio/energy'
+import { rippleSeeds } from '../core/bg/ripple'
 import { wave } from '../state/wave'
 
 const reduceMotion = () =>
   typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
-type Ring = { born: number; x: number; y: number; color: string }
+type Ring = { born: number; x: number; y: number; color: string; strength: number }
 const LIFE = 1.5
 
 export default function StageFx({
@@ -79,13 +80,20 @@ export default function StageFx({
         }
         while (bi < energy.beats.length && energy.beats[bi] <= t) {
           const bt = energy.beats[bi]
-          if (t - bt < 0.14 && amt > 0.01 && rings.length < 5) {
-            rings.push({
-              born: t,
-              x: a.x,
-              y: a.y,
-              color: colors[(bi + rings.length) % Math.max(1, colors.length)] || '#ffffff',
-            })
+          if (t - bt < 0.14 && amt > 0.01 && rings.length < 6) {
+            const fi = Math.min(energy.level.length - 1, Math.max(0, Math.round(bt * energy.frameRate)))
+            const bass = energy.level[fi] || 0
+            const seeds = rippleSeeds(bi, a, bass)
+            for (let k = 0; k < seeds.length && rings.length < 6; k++) {
+              const seed = seeds[k]
+              rings.push({
+                born: t,
+                x: seed.x,
+                y: seed.y,
+                strength: seed.strength,
+                color: colors[(bi + k) % Math.max(1, colors.length)] || '#ffffff',
+              })
+            }
           }
           bi++
         }
@@ -100,8 +108,8 @@ export default function StageFx({
         const min = Math.min(W, H)
         for (const r of rings) {
           const p = Math.max(0, (t - r.born) / LIFE)
-          const rad = min * (0.05 + p * 0.5)
-          const alpha = (1 - p) * (1 - p) * 0.42 * amt
+          const rad = min * (0.04 + p * 0.46) * (0.8 + r.strength * 0.28)
+          const alpha = (1 - p) * (1 - p) * 0.42 * amt * Math.min(1.25, r.strength)
           if (alpha < 0.01) continue
           const cx = r.x * W
           const cy = r.y * H

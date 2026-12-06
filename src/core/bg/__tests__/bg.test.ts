@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ART_ZOOM, coverToScreen } from '../geom'
 import { hexRgb, veilRgb } from '../palette'
+import { rippleSeeds } from '../ripple'
 
 describe('coverToScreen 封面 → 屏幕映射', () => {
   it('封面中心永远落在屏幕中心', () => {
@@ -57,5 +58,25 @@ describe('颜色工具', () => {
     // 暖色封面的遮罩红 > 蓝，冷色封面的遮罩蓝 > 红：色相方向保留
     expect(warm[0]).toBeGreaterThan(warm[2])
     expect(cool[2]).toBeGreaterThan(cool[0])
+  })
+})
+
+describe('涟漪落点', () => {
+  it('同一拍算出的落点完全一致（导出才能逐帧复现）', () => {
+    const a = rippleSeeds(42, { x: 0.5, y: 0.42 }, 0.8)
+    const b = rippleSeeds(42, { x: 0.5, y: 0.42 }, 0.8)
+    expect(a).toEqual(b)
+  })
+
+  it('一拍 2 处，都落在 0~1 内，且不会挤在同一点', () => {
+    const seeds = rippleSeeds(7, { x: 0.5, y: 0.42 }, 0.6)
+    expect(seeds).toHaveLength(2)
+    for (const s of seeds) {
+      expect(s.x).toBeGreaterThanOrEqual(0.08)
+      expect(s.x).toBeLessThanOrEqual(0.92)
+      expect(s.y).toBeGreaterThanOrEqual(0.1)
+      expect(s.y).toBeLessThanOrEqual(0.9)
+    }
+    expect(Math.hypot(seeds[0].x - seeds[1].x, seeds[0].y - seeds[1].y)).toBeGreaterThan(0.02)
   })
 })

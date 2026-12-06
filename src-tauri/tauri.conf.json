@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "RhymeLens",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "identifier": "com.rhymelens.app",
   "build": {
     "frontendDist": "../dist",
@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "韵镜 RhymeLens",
         "width": 1360,
         "height": 900,

@@ -2,6 +2,7 @@ import type { Mark, Song } from '../lyrics/types'
 import type { Preset } from '../preset/types'
 import { paletteFromImage, veilRgb, hexRgb } from '../bg/palette'
 import { ART_ZOOM, coverToScreen } from '../bg/geom'
+import { rippleSeeds } from '../bg/ripple'
 import { estimateCharTimes, litCountAt } from '../lyrics/timing'
 import { cameraAt } from '../bg/camera'
 import { buildStars, drawStars } from '../bg/starRiver'
@@ -270,21 +271,27 @@ function drawRipples(
     const age = t - bt
     if (age > LIFE) continue
     const p = age / LIFE
-    const rad = min * (0.05 + p * 0.5)
-    const alpha = (1 - p) * (1 - p) * 0.42 * amount
-    if (alpha < 0.01) continue
-    const color = colors[(i + 1) % Math.max(1, colors.length)] || '#ffffff'
-    const [cr, cg, cb] = hexRgb(color).split(',').map(Number)
-    const cx = W * 0.5
-    const cy = H * 0.42
-    const g = ctx.createRadialGradient(cx, cy, rad * 0.62, cx, cy, rad)
-    g.addColorStop(0, `rgba(${cr},${cg},${cb},0)`)
-    g.addColorStop(0.85, `rgba(${cr},${cg},${cb},${alpha})`)
-    g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`)
-    ctx.fillStyle = g
-    ctx.beginPath()
-    ctx.arc(cx, cy, rad, 0, Math.PI * 2)
-    ctx.fill()
+    const fi = Math.min(map.level.length - 1, Math.max(0, Math.round(bt * map.frameRate)))
+    const bass = map.level[fi] || 0
+    const seeds = rippleSeeds(i, { x: 0.5, y: 0.42 }, bass)
+    for (let k = 0; k < seeds.length; k++) {
+      const seed = seeds[k]
+      const rad = min * (0.04 + p * 0.46) * (0.8 + seed.strength * 0.28)
+      const alpha = (1 - p) * (1 - p) * 0.42 * amount * Math.min(1.25, seed.strength)
+      if (alpha < 0.01) continue
+      const color = colors[(i + k) % Math.max(1, colors.length)] || '#ffffff'
+      const [cr, cg, cb] = hexRgb(color).split(',').map(Number)
+      const cx = seed.x * W
+      const cy = seed.y * H
+      const g = ctx.createRadialGradient(cx, cy, rad * 0.62, cx, cy, rad)
+      g.addColorStop(0, `rgba(${cr},${cg},${cb},0)`)
+      g.addColorStop(0.85, `rgba(${cr},${cg},${cb},${alpha})`)
+      g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`)
+      ctx.fillStyle = g
+      ctx.beginPath()
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2)
+      ctx.fill()
+    }
   }
   ctx.restore()
 }

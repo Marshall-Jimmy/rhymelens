@@ -4,6 +4,7 @@ import type { SchemeAnalysis } from '../core/rhyme/scheme'
 import EditorPanel from './EditorPanel'
 import { usePreset } from '../state/preset'
 import WindowControls from './WindowControls'
+import { inTauri, showMiniWindow } from '../core/mini/bridge'
 
 /** 顶栏只放品牌与操作；当前曲目入口在底部播放条 */
 export default function TopBar({
@@ -52,6 +53,15 @@ export default function TopBar({
         >
           编辑
         </button>
+        {inTauri && (
+          <button className="topbar__mini" onClick={() => void showMiniWindow()} title="桌面歌词（悬浮小窗）">
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <rect x="2" y="3.2" width="12" height="9.6" rx="1.8" />
+              <path d="M3.6 9h4M3.6 11h6.8" strokeLinecap="round" />
+            </svg>
+            迷你窗
+          </button>
+        )}
         <button className="topbar__import" onClick={onImport}>
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7">
             <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7" strokeLinecap="round" />

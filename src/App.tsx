@@ -11,6 +11,8 @@ import TopBar from './components/TopBar'
 import LyricStage from './components/LyricStage'
 import Transport from './components/Transport'
 import ImportDialog from './components/ImportDialog'
+import MiniBridge from './components/MiniBridge'
+import { showMiniWindow } from './core/mini/bridge'
 import { usePreset } from './state/preset'
 import { useUpdater } from './state/updater'
 
@@ -123,6 +125,12 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') {
         e.preventDefault()
         setPanelOpen(true)
+        return
+      }
+      // Ctrl/Cmd + Shift + M：呼出桌面歌词小窗
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault()
+        void showMiniWindow()
       }
     }
     window.addEventListener('keydown', onKey)
@@ -217,6 +225,7 @@ export default function App() {
 
   return (
     <>
+      <MiniBridge />
       <Background cover={song.cover} songId={song.id} />
       <div className="app" ref={rootRef}>
         <TopBar song={song} scheme={scheme} onImport={() => setImportOpen(true)} />
