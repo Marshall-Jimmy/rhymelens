@@ -1,6 +1,7 @@
 import type { Mark, RhymeColor, Song } from '../lyrics/types'
 import { COLOR_ORDER } from '../lyrics/types'
 import { buildLine, ensureEnDict, type Syll } from './units'
+import { isCreditLine, isPlaceholderLine } from '../import/lrc'
 
 /**
  * 押韵结构分析（**只说唱口径**）
@@ -339,7 +340,10 @@ export async function analyzeScheme(song: Song): Promise<SchemeAnalysis> {
   // 贪心：按优先级从高到低占位，每行最多参与两处
   const used = new Set<string>()
   const lineUsed = new Map<number, number>()
-  const canUse = (line: number) => (lineUsed.get(line) ?? 0) < 2
+  // 防御：旧数据 / 手工粘贴的 LRC 里可能还留着「作词：」「Producer:」这些制作信息，
+  // 它们不该被当成韵脚（哪怕导入时已经过滤过一遍）。
+  const skipLine = song.lines.map((l) => isCreditLine(l.text) || isPlaceholderLine(l.text))
+  const canUse = (line: number) => !skipLine[line] && (lineUsed.get(line) ?? 0) < 2
   const takeLine = (line: number) => lineUsed.set(line, (lineUsed.get(line) ?? 0) + 1)
 
   const all: Match[] = []
@@ -419,9 +423,10 @@ export async function analyzeScheme(song: Song): Promise<SchemeAnalysis> {
   /* ---------- 押韵链：多行之间成组的对应韵脚 ---------- */
   const chainOf: Chain[][] = song.lines.map(() => [])
   for (let i = 0; i < lines.length; i++) {
+    if (skipLine[i]) continue
     let bestPair: { j: number; picked: ReturnType<typeof chainCandidates>; score: number } | null = null
     for (const j of [i + 1, i + 2]) {
-      if (j >= lines.length) continue
+      if (j >= lines.length || skipLine[j]) continue
       const picked = chainCandidates(lines[i], lines[j])
       if (!picked.length) continue
       const score = picked.reduce((n, p) => n + p.x.len + p.y.len, 0)

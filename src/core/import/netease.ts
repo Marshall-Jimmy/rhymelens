@@ -1,5 +1,5 @@
 import type { LyricLine, Song } from '../lyrics/types'
-import { parseLrc } from './lrc'
+import { extractSharedUrl, parseLrc, parsePlaylistId } from './lrc'
 
 const API = '/ne'
 
@@ -73,6 +73,25 @@ async function fetchTrackDetails(ids: number[]): Promise<NeTrack[]> {
   return out
 }
 
+/** 把「分享文本 / 完整链接 / 163cn.tv 短链 / 纯数字」统一成歌单 ID。
+ *  短链要先经服务端跟随 302；浏览器直接 fetch 会被 CORS 挡掉，拿不到最终 URL。
+ */
+export async function resolvePlaylistId(input: string): Promise<string | null> {
+  const direct = parsePlaylistId(input)
+  if (direct) return direct
+  const url = extractSharedUrl(input)
+  if (!url || !/^https?:\/\//i.test(url)) return null
+  try {
+    // 短链会变（同一个短码可能被改指向），别吃 10 分钟的缓存
+    const r = await fetch(`${API}/resolve?url=${encodeURIComponent(url)}&_=${Date.now()}`)
+    if (!r.ok) return null
+    const j = await r.json()
+    return j?.id || parsePlaylistId(j?.finalUrl || '')
+  } catch {
+    return null
+  }
+}
+
 export async function fetchPlaylist(id: string): Promise<NePlaylist> {
   const r = await fetch(`${API}/api/v6/playlist/detail?id=${encodeURIComponent(id)}`)
   if (!r.ok) throw new Error(`歌单请求失败（HTTP ${r.status}）`)
@@ -123,11 +142,21 @@ export const audioUrl = (songId: number) =>
     ? `https://music.163.com/song/media/outer/url?id=${songId}.mp3`
     : `${API}/parse/audio?id=${songId}`
 
+/**
+ * 播放时再决定音源，不用存进 Song.audio 的那一刻写死。
+ * 否则「浏览器导入 → 桌面打开」会拿 tauri://localhost/ne/... 去请求，直接 Failed to fetch。
+ */
+export function audioUrlFor(song: import('../lyrics/types').Song): string {
+  const m = song.id.match(/^ne-(\d+)$/)
+  return m ? audioUrl(Number(m[1])) : song.audio
+}
+
 /** 把网易云曲目变成应用里的 Song */
 export async function toSong(track: NeTrack): Promise<Song> {
   const { lrc } = await fetchLyric(track.id)
   const parsed = parseLrc(lrc)
-  if (parsed.length === 0) throw new Error('纯音乐或没有歌词，已跳过')
+  // 没有歌词也照常导入：播放器会显示「这首歌没有歌词」，
+  // 不能因为拿不到 LRC 就把整首歌丢掉（用户会以为导入失败了）。
 
   const lines: LyricLine[] = parsed.map((p, i) => ({
     id: i + 1,
@@ -136,7 +165,7 @@ export async function toSong(track: NeTrack): Promise<Song> {
     end: parsed[i + 1]?.t,
   }))
 
-  const tail = parsed[parsed.length - 1].t
+  const tail = parsed.length ? parsed[parsed.length - 1].t : 0
   return {
     id: `ne-${track.id}`,
     title: track.name,

@@ -300,6 +300,41 @@ export function createNeHandler() {
       return
     }
 
+    // 短链解析：163cn.tv/bmDw4qsc 这类链接本身没有歌单 ID，
+    // 要跟 302 才能拿到 music.163.com/.../playlist?id=...
+    // 严格白名单，绝不当任意 URL 跳转代理。
+    if (p === '/resolve') {
+      const raw = parsed.searchParams.get('url') || ''
+      let target
+      try {
+        target = new URL(raw)
+      } catch {
+        res.writeHead(400, CORS).end('bad url')
+        return
+      }
+      const host = target.hostname.toLowerCase()
+      const allowed =
+        host === '163cn.tv' ||
+        host.endsWith('.163cn.tv') ||
+        host === 'music.163.com' ||
+        host.endsWith('.music.163.com')
+      if (!allowed) {
+        res.writeHead(403, CORS).end('host not allowed')
+        return
+      }
+      try {
+        const { res: up, finalUrl } = await request(target.toString(), { method: 'HEAD' })
+        up.resume()
+        const m = finalUrl.match(/[?&]id=(\d+)/)
+        // sendJson 自己会 stringify；传对象，别传已经 stringify 过的字符串（会被双重编码）
+        await sendJson(res, { finalUrl, id: m ? m[1] : null })
+      } catch (e) {
+        if (!res.headersSent) res.writeHead(502, CORS)
+        res.end('resolve failed: ' + (e?.message || 'unknown'))
+      }
+      return
+    }
+
     const isPlaylist = p === '/api/v6/playlist/detail'
     const isLyric = p === '/api/song/lyric'
     const isSongDetail = p === '/api/v3/song/detail'

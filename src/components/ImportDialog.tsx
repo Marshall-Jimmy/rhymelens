@@ -1,8 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { fetchPlaylist, isVip, toSong, type NePlaylist, type NeTrack } from '../core/import/netease'
+import {
+  fetchPlaylist,
+  isVip,
+  resolvePlaylistId,
+  toSong,
+  type NePlaylist,
+  type NeTrack,
+} from '../core/import/netease'
 import type { Song } from '../core/lyrics/types'
-import { parsePlaylistId } from '../core/import/lrc'
 import { useLibrary } from '../state/library'
 import { usePlayer } from '../state/player'
 
@@ -38,9 +44,9 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
   }, [onClose])
 
   const load = async () => {
-    const id = parsePlaylistId(input)
+    const id = await resolvePlaylistId(input)
     if (!id) {
-      setErr('没认出歌单 ID，贴分享链接或纯数字都行')
+      setErr('没认出歌单 ID，贴分享文本、短链或纯数字都行')
       return
     }
     setErr('')
@@ -119,7 +125,7 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
       setSong(made[0].id)
     }
     if (failed.length) {
-      setErr(`${failed.length} 首没有可用歌词已跳过：${failed.slice(0, 3).join('、')}${failed.length > 3 ? ' 等' : ''}`)
+      setErr(`${failed.length} 首导入失败：${failed.slice(0, 3).join('、')}${failed.length > 3 ? ' 等' : ''}`)
     }
   }
 
@@ -151,7 +157,7 @@ export default function ImportDialog({ onClose }: { onClose: () => void }) {
           <input
             ref={inputRef}
             className="modal__input"
-            placeholder="https://music.163.com/playlist?id=… 或歌单 ID"
+            placeholder="分享文本 / 163cn.tv 短链 / 完整链接 / 歌单 ID"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && load()}

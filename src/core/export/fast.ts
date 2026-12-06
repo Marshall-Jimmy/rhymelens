@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { save } from '@tauri-apps/plugin-dialog'
 import { drawFrame, type RenderOpts } from './video'
+import { audioUrlFor } from '../import/netease'
 import { isDesktop } from '../../state/updater'
 import { useBgVideo } from '../../state/bgvideo'
 
@@ -194,7 +195,7 @@ export async function fastExport({
   // 3. 音频与字幕
   let audioPath: string | null = null
   if (opts.withAudio !== false) {
-    const url = opts.song.audio
+    const url = audioUrlFor(opts.song)
     const bytes = await audioBytes(url)
     if (bytes) {
       audioPath = await invoke<string>('fast_export_write_file', {

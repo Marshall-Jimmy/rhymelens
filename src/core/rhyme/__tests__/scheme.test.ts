@@ -248,3 +248,14 @@ describe('收敛性回归', () => {
     expect(r.tags.every((t) => t === null || typeof t.label === 'string')).toBe(true)
   })
 })
+
+describe('制作信息行不参与押韵', () => {
+  it('旧数据里残留的「作词：」「Producer:」不会被打标', async () => {
+    const input = ['作词：林夕', 'Producer: 张三', '我不服气', '没有意义']
+    const r = await analyzeScheme(song(input))
+    expect(r.marks[0]).toEqual([])
+    expect(r.marks[1]).toEqual([])
+    expect(r.tags[0]).toBeNull()
+    expect(r.tags[1]).toBeNull()
+  })
+})

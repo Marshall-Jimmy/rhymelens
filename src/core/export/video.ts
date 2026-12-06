@@ -8,6 +8,7 @@ import { cameraAt } from '../bg/camera'
 import { buildStars, drawStars } from '../bg/starRiver'
 import { energyFor, beatAt } from '../audio/energy'
 import { wave } from '../../state/wave'
+import { audioUrlFor } from '../import/netease'
 
 export type RenderOpts = {
   song: Song
@@ -682,7 +683,7 @@ export async function exportVideo(
    */
   if (wantAudio) {
     try {
-      audio = new Audio(opts.song.audio)
+      audio = new Audio(audioUrlFor(opts.song))
       audio.crossOrigin = 'anonymous'
       audio.preload = 'auto'
       audio.currentTime = startAt

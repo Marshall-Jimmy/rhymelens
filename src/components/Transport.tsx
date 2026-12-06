@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import WaveSurfer from 'wavesurfer.js'
 import type { Song } from '../core/lyrics/types'
+import { audioUrlFor } from '../core/import/netease'
 import { usePlayer } from '../state/player'
 import { wave } from '../state/wave'
 import { fmtTime } from '../core/format'
@@ -98,6 +99,14 @@ export default function Transport({
   const audioState = usePlayer((s) => s.audioState)
   const audioError = usePlayer((s) => s.audioError)
 
+  const friendlyAudioError = (e?: Error | null) => {
+    const msg = e?.message || ''
+    if (/403|404|failed to fetch|network|timeout|超时/i.test(msg)) {
+      return '音频取不到（版权或音源限制），歌词仍可浏览；点播放可重试'
+    }
+    return msg || '音频加载失败'
+  }
+
   useEffect(() => {
     const box = boxRef.current
     if (!box) return
@@ -105,7 +114,9 @@ export default function Transport({
     const st = usePlayer.getState()
     st.setAudio('loading')
 
-    const external = /^https?:\/\//i.test(song.audio)
+    // 按「当前环境」解析音源，而不是用导入时写死在 Song.audio 里的地址
+    const src = audioUrlFor(song)
+    const external = /^https?:\/\//i.test(src)
     let disposed = false
 
     const ws = WaveSurfer.create({
@@ -147,15 +158,12 @@ export default function Transport({
     ws.on('finish', () => usePlayer.getState().setPlaying(false))
     ws.on('error', (e: Error) => {
       if (disposed) return
-      const msg = /403|404|failed|network/i.test(e?.message || '')
-        ? '音频取不到（多半是版权受限），歌词仍可浏览'
-        : e?.message || '音频加载失败'
-      usePlayer.getState().setAudio('error', msg)
+      usePlayer.getState().setAudio('error', friendlyAudioError(e))
     })
 
-    ws.load(song.audio).catch((e: Error) => {
+    ws.load(src).catch((e: Error) => {
       if (disposed) return
-      usePlayer.getState().setAudio('error', e?.message || '音频加载失败')
+      usePlayer.getState().setAudio('error', friendlyAudioError(e))
     })
 
     return () => {
@@ -176,7 +184,7 @@ export default function Transport({
     // 上次失败：再试一次加载，而不是把按钮锁死
     if (st.audioState === 'error') {
       st.setAudio('loading')
-      ws.load(song.audio).catch((e: Error) => st.setAudio('error', e?.message || '音频加载失败'))
+      ws.load(audioUrlFor(song)).catch((e: Error) => st.setAudio('error', e?.message || '音频加载失败'))
       return
     }
     ws.playPause().catch(() => st.setAudio('error', '这个音频播不了，换一首试试'))
