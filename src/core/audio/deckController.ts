@@ -170,6 +170,7 @@ export class DeckController {
     }
     this.phase = 'stable'
     this.desiredPlaying = false
+    this.hooks.onPlayState?.(false)
     if (reason) this.hooks.onError?.(reason)
   }
 

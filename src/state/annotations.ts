@@ -6,7 +6,7 @@ import {
   type OverrideMap,
   type SongOverride,
 } from '../core/library/backup'
-import { flushWrites, onWriteResult, scheduleWrite } from './persistence'
+import { retryWrite, onWriteResult, scheduleWrite } from './persistence'
 
 const KEY = 'rhymelens.marks.v1'
 
@@ -145,7 +145,7 @@ export const useAnnotations = create<AnnotationState>((setState, get) => ({
     setState({ overrides })
   },
 
-  retrySave: () => flushWrites(),
+  retrySave: () => retryWrite('annotations'),
 
   hasOverride: (songId, lineIndex) => !!get().overrides[songId]?.lines[lineIndex],
 }))

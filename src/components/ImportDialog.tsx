@@ -142,8 +142,8 @@ export default function ImportDialog({
       const song = await toSong(t, undefined, signal)
       throwIfAborted(signal)
       if (!alive(gen)) return
-      add(song)
-      if (openAfter) setSong(song.id)
+      const { accepted } = add(song)
+      if (openAfter && accepted[0]) setSong(accepted[0].id)
     } catch (e: any) {
       if (isAbortError(e) || !alive(gen)) return
       setErr(`${t.name}：${e?.message ?? '导入失败'}`)
@@ -170,9 +170,9 @@ export default function ImportDialog({
       if (!alive(gen)) return
       setProgress(null)
       if (result.ok.length) {
-        addMany(result.ok)
-        // 取消后不抢走正在播放的曲目
-        if (alive(gen)) setSong(result.ok[0].id)
+        const { accepted } = addMany(result.ok)
+        // Only select a song that actually made it into the library.
+        if (alive(gen) && accepted[0]) setSong(accepted[0].id)
       }
       if (result.failed.length) {
         setRetry(result.failed)

@@ -286,6 +286,8 @@ pub async fn fast_export_encode(app: AppHandle, opts: EncodeOpts) -> Result<Stri
     args.push("-movflags".into()); args.push("+faststart".into());
     args.push("-progress".into()); args.push("pipe:1".into());
     args.push("-nostats".into());
+    // Temporary filename ends in .partial, so FFmpeg cannot infer the muxer.
+    args.extend(["-f".into(), "mp4".into()]);
     args.push(temp_output.to_string_lossy().into_owned());
 
     let child = Command::new(&ffmpeg)
@@ -315,7 +317,11 @@ pub async fn fast_export_encode(app: AppHandle, opts: EncodeOpts) -> Result<Stri
             tail.push('\n');
             if tail.len() > 8192 {
                 let start = tail.len() - 8192;
-                tail = tail[start..].to_string();
+                let mut boundary = start;
+                while !tail.is_char_boundary(boundary) {
+                    boundary += 1;
+                }
+                tail.drain(..boundary);
             }
             if let Ok(mut map) = STDERR_TAIL.lock() {
                 map.insert(tail_job.clone(), tail.clone());
