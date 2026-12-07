@@ -47,13 +47,26 @@ export async function ensureDesktopProxy(): Promise<boolean> {
   return probePromise
 }
 
-/** 统一 fetch：桌面版确保代理就绪后走绝对地址 */
-export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
-  if (isDesktop()) {
-    const ready = await ensureDesktopProxy()
-    if (!ready) throw new Error('桌面版本地服务未就绪，请稍后重试')
+export type ApiInit = RequestInit & { /** 阶段超时，默认 15 秒 */ timeoutMs?: number }
+
+/** 统一 fetch：桌面版确保代理就绪后走绝对地址；外部 signal 与超时都生效 */
+export async function apiFetch(path: string, init?: ApiInit): Promise<Response> {
+  const { timeoutMs = 15000, signal: outer, ...rest } = init || {}
+  const ctrl = new AbortController()
+  const onAbort = () => ctrl.abort(outer?.reason)
+  outer?.addEventListener('abort', onAbort, { once: true })
+  if (outer?.aborted) onAbort()
+  const timer = setTimeout(() => ctrl.abort(new Error('请求超时')), timeoutMs)
+  try {
+    if (isDesktop()) {
+      const ready = await ensureDesktopProxy()
+      if (!ready) throw new Error('桌面版本地服务未就绪，请稍后重试')
+    }
+    return await fetch(apiUrl(path), { ...rest, signal: ctrl.signal, headers: { ...(rest.headers || {}) } })
+  } finally {
+    clearTimeout(timer)
+    outer?.removeEventListener('abort', onAbort)
   }
-  return fetch(apiUrl(path), { ...init, headers: { ...(init?.headers || {}) } })
 }
 
 export const hasApiBase = () => !!baseOverride || !isDesktop()

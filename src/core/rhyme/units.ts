@@ -29,6 +29,12 @@ export type Syll = {
   word: boolean
   /** 英文词典多读音词：低置信度，不与单读音命中混算 */
   ambiguous?: boolean
+  /** 其他合法读音的韵尾串，供宽松候选使用（默认不计正押） */
+  alternatives?: string[]
+  /** 字母规则兜底，不进严格统计 */
+  fallback?: boolean
+  /** 主重音之后的弱读音节：不能单独充当词尾严格韵 */
+  weakTail?: boolean
 }
 
 const HAN = /[\u3400-\u4dbf\u4e00-\u9fff]/
@@ -56,8 +62,12 @@ type EnDict = Record<string, string>
 let EN: EnDict | null = null
 
 /** 按需加载（文本词典，gzip 约 64KB） */
+let enPromise: Promise<void> | null = null
+
 export async function ensureEnDict(): Promise<void> {
   if (EN) return
+  if (enPromise) return enPromise
+  enPromise = (async () => {
   const map: EnDict = {}
   try {
     const mod = await import('../../data/en-rhyme.txt?raw')
@@ -71,6 +81,10 @@ export async function ensureEnDict(): Promise<void> {
     /* 词典缺失时全部退回字母规则 */
   }
   EN = map
+  })().finally(() => {
+    enPromise = null
+  })
+  return enPromise
 }
 
 export function hasEnDict() {
@@ -96,20 +110,27 @@ function enOnset(word: string): string {
 function fromDict(word: string): Syll[] | null {
   const v = EN?.[word]
   if (!v) return null
-  const prons = v.split(',')
+  const prons = v.split(',').map((p) => p.trim()).filter(Boolean)
+  if (!prons.length) return null
   const ambiguous = prons.length > 1
-  // 单读音取唯一一条；多读音取第一条作展示，靠 ambiguous 降置信度
   const syls = prons[0].split('|')
-  return syls.map((rime) => {
+  // 词级严格尾韵：只有最后一个主重音音节能代表这个词。
+  // nation 的末尾 AH0N 是弱读，不能拿它和 motion 的 AH0N 判正押。
+  let lastPrimary = -1
+  syls.forEach((rime, i) => {
+    if (/1/.test(rime)) lastPrimary = i
+  })
+  if (lastPrimary < 0) lastPrimary = syls.length - 1
+  return syls.map((rime, i) => {
     const vowel = VOWEL_PHON.exec(rime)?.[1] ?? rime
-    // 严格键含重音数字：read 的 EH1D 与 seed 的 IY1D 不会混。
-    // 宽松键（key）去掉重音数字，只留音素骨架，供「同辙/近音」候选使用。
     const skeleton = rime.replace(/[0-9]/g, '')
+    const weakTail = i > lastPrimary
     return {
       at: -1,
       len: 0,
       text: word,
       strict: rime,
+      weakTail,
       key: skeleton,
       tone: 0,
       initial: enOnset(word),
@@ -117,6 +138,8 @@ function fromDict(word: string): Syll[] | null {
       coda: rime.slice(vowel.length),
       word: true,
       ambiguous,
+      // 其他读音保留为候选；read/seed 与 read/bed 可以同时成立
+      alternatives: ambiguous ? prons.slice(1).map((p) => p.split('|').map((r) => r.replace(/[0-9]/g, '')).join('|')) : undefined,
     }
   })
 }
@@ -139,6 +162,7 @@ function fromRule(word: string): Syll[] {
       vowel: key,
       coda: r.split(':')[1] ?? '',
       word: true,
+      fallback: true,
     },
   ]
 }

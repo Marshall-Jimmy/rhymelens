@@ -4,7 +4,7 @@ import { installUiMotion } from './anim/uiMotion'
 import { usePlayer } from './state/player'
 import { SONGS } from './data'
 import { useLibrary } from './state/library'
-import { wave, seekTo } from './state/wave'
+import { wave, seekTo, playback } from './state/wave'
 import type { SchemeAnalysis } from './core/rhyme/scheme'
 import Background from './components/Background'
 import TopBar from './components/TopBar'
@@ -174,7 +174,8 @@ export default function App() {
 
       if (e.code === 'Space') {
         e.preventDefault()
-        wave.instance?.playPause().catch(() => {})
+        if (playback.toggle) playback.toggle()
+        else void wave.instance?.playPause().catch(() => {})
         return
       }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -197,7 +198,8 @@ export default function App() {
         return
       }
       if (k === 'k') {
-        wave.instance?.playPause().catch(() => {})
+        if (playback.toggle) playback.toggle()
+        else void wave.instance?.playPause().catch(() => {})
         e.preventDefault()
         return
       }

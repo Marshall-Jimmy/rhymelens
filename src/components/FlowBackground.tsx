@@ -8,6 +8,7 @@
  * canvas 是**透明底**的：下面压着封面结构层，色光叠在它上面，
  * 所以「流体」看起来是从封面里透出来的光，而不是另一套配色。
  */
+import { frameDue } from '../core/perf/frameLoop'
 import { useEffect, useRef } from 'react'
 
 export type FlowMode = 'flow' | 'aurora'
@@ -189,7 +190,7 @@ export default function FlowBackground({
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop)
       // 限到约 30fps：这类慢速背景不需要 60fps，省一半功耗
-      if (now - last < 33) return
+      if (!frameDue('flow', now, last, 33)) return
       const dt = Math.min(0.12, (now - last) / 1000 || 0.016)
       last = now
       elapsed += dt

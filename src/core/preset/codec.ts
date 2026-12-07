@@ -166,6 +166,26 @@ export function normalizePreset(p: Preset): Preset {
   }
   merge(out, p)
   out.v = 1
+  // 字段类型兜底：分享码/手改文件里的 NaN、非法颜色不能进渲染管线
+  const guard = (dst: any, ref: any) => {
+    for (const [k, v] of Object.entries(dst)) {
+      const expect = ref?.[k]
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        guard(v, expect)
+      } else if (typeof expect === 'number' && (typeof v !== 'number' || !Number.isFinite(v))) {
+        dst[k] = expect
+      } else if (typeof expect === 'boolean' && typeof v !== 'boolean') {
+        dst[k] = expect
+      } else if (typeof expect === 'string' && expect.startsWith('#') && typeof v === 'string' && !/^#[0-9a-f]{3,8}$/i.test(v)) {
+        dst[k] = expect
+      }
+    }
+  }
+  guard(out, base)
+  out.bg.colors = Array.isArray(out.bg.colors)
+    ? out.bg.colors.filter((c: unknown) => typeof c === 'string' && /^#[0-9a-f]{3,8}$/i.test(c)).slice(0, 6)
+    : base.bg.colors
+  if (!out.bg.colors.length) out.bg.colors = base.bg.colors
   // 尺寸兜底：分享码 / 手改文件里出现过 0 或缺失的 stage，
   // 直接拿去建画布会得到 0 宽画布，导出与预览一起白屏。
   const w = Math.round(Number(out.stage?.width))

@@ -9,6 +9,7 @@ import { drawFrame, type RenderOpts } from './video'
 import { audioUrlFor } from '../import/netease'
 import { isDesktop } from '../../state/updater'
 import { useBgVideo } from '../../state/bgvideo'
+import { recordCost, setHeavyTask } from '../perf/frameLoop'
 
 export type FastCodec = 'software' | 'hardware'
 export type FastQuality = 'fast' | 'balanced' | 'quality'
@@ -21,6 +22,8 @@ export type FastOptions = {
   /** 生成外挂 SRT 字幕轨（可选） */
   subtitle?: boolean
   onProgress: (ratio: number, message: string) => void
+  /** 取消导出：会杀掉当前 job 的 ffmpeg 并清理临时帧 */
+  signal?: AbortSignal
 }
 
 export type FastCapability = {
@@ -82,6 +85,7 @@ export async function fastExport({
   quality,
   subtitle,
   onProgress,
+  signal,
 }: FastOptions): Promise<string> {
   if (!isDesktop()) throw new Error('高速导出仅桌面版可用')
 
@@ -91,7 +95,15 @@ export async function fastExport({
   const endAt = opts.endAt ?? opts.song.duration
   const total = Math.max(0.1, endAt - startAt)
   const totalFrames = Math.max(1, Math.ceil(total * fps))
-  const job = `job-${Date.now()}`
+  const job = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const check = () => {
+    if (signal?.aborted) {
+      const e = new Error('导出已取消')
+      e.name = 'AbortError'
+      throw e
+    }
+  }
+  check()
 
   // 0. 先确认输出位置：用户取消就完全不建临时目录、不跑昂贵渲染。
   const target = await save({
@@ -100,12 +112,19 @@ export async function fastExport({
     filters: [{ name: 'MP4 视频', extensions: ['mp4'] }],
   })
   if (!target) throw new Error('已取消导出')
+  check()
 
   // 1. 建临时目录。从这里开始的一切都必须在 finally 里清理干净。
   const dir = await invoke<string>('fast_export_begin', { job })
   let unlisten: (() => void) | null = null
   let vBatch: ImageBitmap[] = []
+  const onAbort = () => {
+    void invoke('fast_export_cancel', { job }).catch(() => {})
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  setHeavyTask(true)
   try {
+    check()
 
     // 1.5 视频背景：先把用户选的视频抽成逐帧 JPEG。
     // 抽帧失败就退回旧行为（静帧），不让整个导出挂掉。
@@ -153,7 +172,9 @@ export async function fastExport({
     })
 
     onProgress(0, '离屏渲染中…')
-    const BATCH = 12
+    // 按字节限流：1080p60 的单帧可能 >500KB，固定 12 张会撑大 IPC 载荷
+    const MAX_BATCH_BYTES = 8 * 1024 * 1024
+    let batchBytes = 0
     let batch: Uint8Array[] = []
 
     // 压缩帧到 JPEG：质量按档位，画面仍是同一套 drawFrame
@@ -163,12 +184,14 @@ export async function fastExport({
       if (!batch.length) return
       await invoke('fast_export_frames', { dir, start: batchStart, frames: batch })
       batch = []
+      batchBytes = 0
     }
 
     const V_BATCH = 24
     let vBatchStart = -1
 
     for (let i = 0; i < totalFrames; i++) {
+      check()
       const t = startAt + i / fps
       let videoFrame: ImageBitmap | null = null
       if (videoFrames && i < videoFrames.count) {
@@ -186,15 +209,19 @@ export async function fastExport({
         }
         videoFrame = vBatch[i - vBatchStart] || null
       }
+      const frameStart = performance.now()
       drawFrame(ctx, { ...opts, offset: opts.offset }, t, cover, videoFrame)
       const blob = await new Promise<Blob | null>((resolve) =>
         canvas.toBlob(resolve, 'image/jpeg', jpegQuality),
       )
       if (!blob) throw new Error(`第 ${i + 1}/${totalFrames} 帧编码失败，导出已中止`)
-      batch.push(await toBytes(blob))
+      const bytes = await toBytes(blob)
+      recordCost('export-frame', performance.now() - frameStart)
+      batch.push(bytes)
+      batchBytes += bytes.length
 
-      if (batch.length >= BATCH) {
-        await flush(i - BATCH + 1)
+      if (batchBytes >= MAX_BATCH_BYTES || batch.length >= 24) {
+        await flush(i - batch.length + 1)
         onProgress(((i + 1) / totalFrames) * 0.6, `渲染 ${i + 1}/${totalFrames} 帧`)
         // 每批让出主线程，保持界面响应
         await new Promise((r) => setTimeout(r, 0))
@@ -226,14 +253,19 @@ export async function fastExport({
     }
 
     // 5. 监听编码进度
-    unlisten = await listen<{ ratio: number; message: string }>(
+    unlisten = await listen<{ job: string; ratio: number; message: string }>(
       'fast-export-progress',
-      (e) => onProgress(0.6 + e.payload.ratio * 0.4, e.payload.message),
+      (e) => {
+        if (e.payload.job !== job) return
+        onProgress(0.6 + e.payload.ratio * 0.4, e.payload.message)
+      },
     )
 
+    check()
     const hardware = codec === 'hardware'
     await invoke<string>('fast_export_encode', {
       opts: {
+        job,
         dir,
         output: target,
         fps,
@@ -247,6 +279,8 @@ export async function fastExport({
     onProgress(1, '导出完成')
     return target
   } finally {
+    setHeavyTask(false)
+    signal?.removeEventListener('abort', onAbort)
     unlisten?.()
     for (const b of vBatch) b.close()
     await invoke('fast_export_cleanup', { job }).catch(() => {})

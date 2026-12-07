@@ -16,6 +16,10 @@ const CMD_EVT = 'rhymelens-mini-command'
 export type MiniLine = { t: number; text: string }
 
 export type MiniState = {
+  /** 单调递增；小窗丢弃乱序/重复消息 */
+  seq: number
+  /** 歌词内容版本；变了才需要重发整份 lines */
+  revision: string
   songId: string
   title: string
   artist: string
@@ -32,7 +36,7 @@ export type MiniState = {
   lines?: MiniLine[]
 }
 
-export type MiniCommand = 'toggle' | 'prev' | 'next' | 'open-main' | 'close' | 'sync'
+export type MiniCommand = 'toggle' | 'prev' | 'next' | 'open-main' | 'close' | 'sync' | 'ready' | 'visible' | 'hidden'
 
 async function api() {
   if (!inTauri) return null
@@ -43,7 +47,7 @@ async function api() {
 export async function emitMiniState(state: MiniState) {
   const ev = await api()
   if (!ev) return
-  await ev.emit(STATE_EVT, state)
+  await ev.emitTo('mini', STATE_EVT, state)
 }
 
 export async function onMiniState(cb: (s: MiniState) => void) {
@@ -56,7 +60,7 @@ export async function onMiniState(cb: (s: MiniState) => void) {
 export async function sendMiniCommand(cmd: MiniCommand) {
   const ev = await api()
   if (!ev) return
-  await ev.emit(CMD_EVT, cmd)
+  await ev.emitTo('main', CMD_EVT, cmd)
 }
 
 export async function onMiniCommand(cb: (cmd: MiniCommand) => void) {

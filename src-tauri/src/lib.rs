@@ -73,6 +73,7 @@ pub fn run() {
             fast_export::fast_export_extract_video,
             fast_export::fast_export_video_batch,
             fast_export::fast_export_encode,
+            fast_export::fast_export_cancel,
             fast_export::fast_export_cleanup,
             fast_export::fast_export_capabilities,
         ])

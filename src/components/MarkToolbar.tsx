@@ -25,7 +25,7 @@ export default function MarkToolbar({
   const resetLine = useAnnotations((s) => s.resetLine)
   const resetSong = useAnnotations((s) => s.resetSong)
 
-  const changed = Object.keys(overrides[song.id] || {}).length
+  const changed = Object.keys(overrides[song.id]?.lines || {}).length
 
   return (
     <div className="markbar" data-origin="center bottom" role="toolbar" aria-label="韵脚标注工具">

@@ -6,7 +6,8 @@ import type { LineTag, SchemeAnalysis } from '../core/rhyme/scheme'
 import { composeMarks } from '../core/export/compose'
 import { usePlayer } from '../state/player'
 import { seekTo } from '../state/wave'
-import { estimateCharTimes, litCountAt } from '../core/lyrics/timing'
+import { activeLineAt, charTimesFor, effectiveTime, litCountFor } from '../core/lyrics/clock'
+import { graphemes, spanToGraphemes } from '../core/lyrics/textSpan'
 import { usePreset } from '../state/preset'
 import { eraseChar, paintChar, useAnnotations } from '../state/annotations'
 import MarkToolbar from './MarkToolbar'
@@ -14,24 +15,6 @@ import StageFx from './StageFx'
 
 const staticMode = () =>
   typeof location !== 'undefined' && location.search.includes('static')
-
-/** 二分找当前行。zustand selector 用它把 20Hz 的 time 更新压成「只在换句时变」的 idx */
-function lineIndexAt(times: number[], t: number): number {
-  if (!times.length) return 0
-  let lo = 0
-  let hi = times.length - 1
-  let hit = 0
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1
-    if (times[mid] <= t) {
-      hit = mid
-      lo = mid + 1
-    } else {
-      hi = mid - 1
-    }
-  }
-  return t < times[0] ? 0 : hit
-}
 
 function LineText({
   text,
@@ -48,8 +31,8 @@ function LineText({
   const colorAt = useMemo(() => {
     const m = new Map<number, { c: RhymeColor; near?: boolean }>()
     for (const mk of marks) {
-      const n = mk.len || 1
-      for (let i = 0; i < n; i++) m.set(mk.at + i, { c: mk.color, near: mk.near })
+      const [a, b] = spanToGraphemes(text, { start: mk.at, end: mk.at + (mk.len || 1) })
+      for (let i = a; i <= b; i++) m.set(i, { c: mk.color, near: mk.near })
     }
     return m
   }, [marks])
@@ -58,7 +41,7 @@ function LineText({
 
   return (
     <>
-      {[...text].map((ch, i) => {
+      {graphemes(text).map((ch, i) => {
         const hit = colorAt.get(i)
         return (
           <span key={i} className="ch" data-char={i}>
@@ -145,7 +128,7 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
   const needsEngine = useMemo(() => !song.lines.some((l) => l.marks?.length), [song])
   // 只订阅派生出的行号：time 每 50ms 变一次，但 idx 平均几秒才变一次
   const times = useMemo(() => song.lines.map((l) => l.t), [song])
-  const idx = usePlayer((s) => lineIndexAt(times, s.time - s.offset + 0.04))
+  const idx = usePlayer((s) => activeLineAt(times, effectiveTime(s.time, s.offset)))
   const trackRef = useRef<HTMLDivElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   const lastIdx = useRef(-1)
@@ -189,9 +172,9 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
       const hit = cur.find((m) => char >= m.at && char < m.at + m.len)
       const same = hit && hit.color === brush && !!hit.near === brushNear
       const next = eraser || same ? eraseChar(cur, char) : paintChar(cur, char, brush, brushNear)
-      setLineMarks(song.id, line, next)
+      setLineMarks(song, line, next)
     },
-    [lineMarks, eraser, brush, brushNear, song.id, setLineMarks, selectLine],
+    [lineMarks, eraser, brush, brushNear, song, setLineMarks, selectLine],
   )
 
   const hitChar = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -333,12 +316,8 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
     const chars = Array.from(lineEl.querySelectorAll<HTMLElement>('.ch'))
     if (chars.length < 2) return
 
-    const line = song.lines[idx]
     const off = usePlayer.getState().offset
-    const start = (line?.t ?? 0) + off
-    const next = song.lines[idx + 1]?.t
-    const end = (line?.end ?? next ?? start + 3) + off
-    const times = estimateCharTimes(line?.text ?? '', start, end, line?.wordT)
+    const times = charTimesFor(song.lines, idx, off)
 
     let raf = 0
     let lit = -1
@@ -358,7 +337,7 @@ export default function LyricStage({ song, scheme }: { song: Song; scheme: Schem
     }
     const tick = () => {
       raf = requestAnimationFrame(tick)
-      const count = litCountAt(times, usePlayer.getState().time)
+      const count = litCountFor(times, usePlayer.getState().time, off)
       if (count !== lit) {
         lit = count
         paint(count)

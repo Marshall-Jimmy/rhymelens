@@ -9,6 +9,7 @@
  * 暂停 / 切歌 / 音频还没就绪时 t 不动，最后一圈光环会永久停在画布上（看起来就是卡住）。
  * 音频时间只用来判断是否跨过了一个新鼓点。
  */
+import { frameDue } from '../core/perf/frameLoop'
 import { useEffect, useRef } from 'react'
 import { hexRgb } from '../core/bg/palette'
 import { currentEnergy } from '../core/audio/energy'
@@ -75,7 +76,7 @@ export default function StageFx({
 
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop)
-      if (now - last < 33) return
+      if (!frameDue('stage-fx', now, last, 33)) return
       last = now
       const rawT = wave.instance?.getCurrentTime?.() ?? 0
       const t = Number.isFinite(rawT) ? Math.max(0, rawT) : 0

@@ -3,7 +3,8 @@
  * 发布 RhymeLens 到 GitHub Release（幂等）。
  * 本机 github.com:443 不通，走 api.github.com + uploads.github.com REST API。
  *
- *   node tools/release.mjs            # 发布 package.json 里的当前版本
+ *   node tools/release.mjs            # 默认 dry-run：只列出产物与版本校验
+ *   node tools/release.mjs --publish  # 确认后真正上传
  *   GH_REPO=owner/name node tools/release.mjs
  *
  * 行为：
@@ -24,19 +25,16 @@ const VER = PKG.version
 const REPO = process.env.GH_REPO || 'Marshall-Jimmy/rhymelens'
 const TAG = `v${VER}`
 const DIR = path.join(ROOT, 'releases', TAG)
-const token = execFileSync('gh', ['auth', 'token'], { encoding: 'utf8' }).trim()
-if (!token) throw new Error('没有 GitHub token，请先 gh auth login')
+const PUBLISH = process.argv.includes('--publish')
+const dryRun = !PUBLISH
+
+// 版本一致性：package.json / tauri.conf.json / updater 都必须对齐
+const tauri = JSON.parse(fs.readFileSync(path.join(ROOT, 'src-tauri/tauri.conf.json'), 'utf8'))
+if (tauri.version !== VER) throw new Error(`版本不一致：package.json=${VER} tauri.conf.json=${tauri.version}`)
 
 if (!fs.existsSync(DIR)) throw new Error(`找不到产物目录：${DIR}（先跑 npm run package）`)
 const files = fs.readdirSync(DIR).filter((n) => fs.statSync(path.join(DIR, n)).isFile()).sort()
 if (!files.length) throw new Error(`${DIR} 是空的`)
-
-const headers = {
-  Authorization: `Bearer ${token}`,
-  Accept: 'application/vnd.github+json',
-  'X-GitHub-Api-Version': '2022-11-28',
-  'User-Agent': 'rhymelens-release',
-}
 
 async function api(endpoint, init = {}) {
   const res = await fetch(`https://api.github.com${endpoint}`, {
@@ -51,6 +49,20 @@ async function api(endpoint, init = {}) {
 
 console.log(`→ ${REPO} ${TAG}：${files.length} 个 asset`)
 for (const n of files) console.log(`   ${(fs.statSync(path.join(DIR, n)).size / 1024 / 1024).toFixed(2)} MB  ${n}`)
+if (dryRun) {
+  console.log('\n[dry-run] 未上传任何内容。确认清单后加 --publish 才真正发布。')
+  process.exit(0)
+}
+
+const token = execFileSync('gh', ['auth', 'token'], { encoding: 'utf8' }).trim()
+if (!token) throw new Error('没有 GitHub token，请先 gh auth login')
+const headers = {
+  Authorization: `Bearer ${token}`,
+  Accept: 'application/vnd.github+json',
+  'X-GitHub-Api-Version': '2022-11-28',
+  'User-Agent': 'rhymelens-release',
+}
+
 
 // 已存在则复用，否则新建
 let release

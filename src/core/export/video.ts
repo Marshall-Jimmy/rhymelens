@@ -3,7 +3,10 @@ import type { Preset } from '../preset/types'
 import { paletteFromImage, veilRgb, hexRgb } from '../bg/palette'
 import { ART_ZOOM, coverToScreen } from '../bg/geom'
 import { rippleSeeds } from '../bg/ripple'
-import { estimateCharTimes, litCountAt } from '../lyrics/timing'
+import { charTimesFor, litCountFor } from '../lyrics/clock'
+import { createSettler } from './settle'
+import { setHeavyTask } from '../perf/frameLoop'
+import { graphemes, spanToGraphemes } from '../lyrics/textSpan'
 import { cameraAt } from '../bg/camera'
 import { buildStars, drawStars } from '../bg/starRiver'
 import { energyFor, beatAt } from '../audio/energy'
@@ -517,7 +520,7 @@ export function drawFrame(
 
     // 对齐偏移
     let lineWidth = 0
-    const chars = [...line.text]
+    const chars = graphemes(line.text)
     ctx.font = `${p.font.weight} ${Math.round(size)}px ${p.font.family}`
     if (p.lyric.align !== 'left') {
       lineWidth = chars.reduce((sum, ch) => sum + (ctx.measureText(ch).width + p.font.letterSpacing * size), 0)
@@ -527,22 +530,15 @@ export function drawFrame(
     // 韵色映射
     const colorAt = new Map<number, { color: string; near?: boolean }>()
     for (const mk of marks[i] || []) {
-      for (let k = 0; k < (mk.len || 1); k++) {
-        colorAt.set(mk.at + k, { color: p.rhyme.palette[mk.color] || '#fff', near: mk.near })
+      const [a, b] = spanToGraphemes(line.text, { start: mk.at, end: mk.at + (mk.len || 1) })
+      for (let k = a; k <= b; k++) {
+        colorAt.set(k, { color: p.rhyme.palette[mk.color] || '#fff', near: mk.near })
       }
     }
 
     // 逐字点亮的读头：和屏幕上同一套估算，成片里也能看到「唱到哪儿了」
-    const litTimes =
-      state === 'now' && p.lyric.lit
-        ? estimateCharTimes(
-            line.text,
-            line.t + offset,
-            (line.end ?? song.lines[i + 1]?.t ?? line.t + 3) + offset,
-            line.wordT,
-          )
-        : null
-    const litCount = litTimes ? litCountAt(litTimes, time) : Infinity
+    const litTimes = state === 'now' && p.lyric.lit ? charTimesFor(song.lines, i, offset) : null
+    const litCount = litTimes?.length ? litCountFor(litTimes, time, offset) : Infinity
 
     let cx = ox
     for (let ci = 0; ci < chars.length; ci++) {
@@ -647,13 +643,19 @@ export function canExport(): { ok: boolean; reason: string } {
 /**
  * 实时录制歌词视频。用真实时间推进，保证音画同步；导出耗时约等于歌曲时长。
  */
-export async function exportVideo(
+async function exportVideoInner(
   opts: RenderOpts,
   onProgress: (p: ExportProgress) => void,
   signal?: AbortSignal,
 ): Promise<Blob> {
   const check = canExport()
   if (!check.ok) throw new Error(check.reason)
+  const cancelled = () => {
+    const e = new Error('已取消导出')
+    e.name = 'AbortError'
+    return e
+  }
+  if (signal?.aborted) throw cancelled()
   const wantAudio = opts.withAudio !== false
 
   onProgress({ phase: 'prepare', ratio: 0, message: '准备字体与封面…' })
@@ -710,10 +712,17 @@ export async function exportVideo(
       audio.pause()
       audio.currentTime = startAt
     } catch {
+      // 释放已经创建的元素与 AudioContext，不能只把变量置空
+      if (audio) {
+        audio.pause()
+        audio.src = ''
+      }
+      void audioCtx?.close().catch(() => {})
       audio = null
       audioCtx = null
       audioReady = false
     }
+    if (signal?.aborted) throw cancelled()
   }
 
   const stream = new MediaStream(tracks)
@@ -735,50 +744,57 @@ export async function exportVideo(
   })
 
   return new Promise<Blob>((resolve, reject) => {
-    const cleanup = () => {
-      if (audio) {
-        audio.pause()
-        audio.src = ''
-      }
-      audioCtx?.close().catch(() => {})
-      canvasStream.getTracks().forEach((t) => t.stop())
-      stream.getTracks().forEach((t) => t.stop())
-      signal?.removeEventListener('abort', onAbort)
-    }
+    let raf = 0
+    // 成功 / 失败 / 取消只能走一个终态；abort 后 onstop 再触发也不会重复 resolve
+    const settler = createSettler<Blob | Error>(
+      () => {
+        cancelAnimationFrame(raf)
+        if (audio) {
+          audio.pause()
+          audio.src = ''
+        }
+        void audioCtx?.close().catch(() => {})
+        canvasStream.getTracks().forEach((t) => t.stop())
+        stream.getTracks().forEach((t) => t.stop())
+        signal?.removeEventListener('abort', onAbort)
+      },
+      (ok, value) => {
+        if (ok) resolve(value as Blob)
+        else reject(value as Error)
+      },
+    )
+    const settle = settler.settle
 
     const onAbort = () => {
       try {
         recorder.stop()
       } catch {
-        /* ignore */
+        /* 还没 start：直接收尾 */
       }
-      cleanup()
-      reject(new Error('已取消导出'))
+      settle(false, cancelled())
     }
     signal?.addEventListener('abort', onAbort, { once: true })
-
-    recorder.onerror = () => {
-      cleanup()
-      reject(new Error('录制失败'))
+    if (signal?.aborted) {
+      settle(false, cancelled())
+      return
     }
 
+    recorder.onerror = () => settle(false, new Error('录制失败'))
     recorder.onstop = () => {
-      cleanup()
       const blob = new Blob(chunks, { type: mime || 'video/webm' })
       onProgress({ phase: 'done', ratio: 1, message: '导出完成' })
-      resolve(blob)
+      settle(true, blob)
     }
 
     recorder.start(1000)
-
-    const wallStart = performance.now()
     if (audio) {
       // 音频已在录制前预热并验证可播，这里只需恢复播放
       audio.play().catch(() => {})
     }
 
+    const wallStart = performance.now()
     const tick = () => {
-      if (signal?.aborted) return
+      if (settler.settled() || signal?.aborted) return
       const elapsed = (performance.now() - wallStart) / 1000
       const t = startAt + elapsed
       drawFrame(ctx, opts, t, coverImg)
@@ -792,14 +808,28 @@ export async function exportVideo(
         try {
           recorder.stop()
         } catch {
-          /* ignore */
+          settle(true, new Blob(chunks, { type: mime || 'video/webm' }))
         }
         return
       }
-      requestAnimationFrame(tick)
+      raf = requestAnimationFrame(tick)
     }
-    requestAnimationFrame(tick)
+    raf = requestAnimationFrame(tick)
   })
+}
+
+/** 包装一层：导出全程标记重任务，背景帧循环与频谱暂时停画 */
+export async function exportVideo(
+  opts: RenderOpts,
+  onProgress: (p: ExportProgress) => void,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  setHeavyTask(true)
+  try {
+    return await exportVideoInner(opts, onProgress, signal)
+  } finally {
+    setHeavyTask(false)
+  }
 }
 
 /** 导出高清静帧：复用同一套 drawFrame，按倍率放大画布后再交给 PNG 编码器 */

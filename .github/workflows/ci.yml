@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  check:
+  web:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,7 +17,19 @@ jobs:
           cache: npm
       - name: Install
         run: npm ci
+      - name: Asset index
+        run: npm run check:assets
       - name: Unit tests
         run: npm test
       - name: Type check + production build
         run: npm run build
+
+  rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cargo test (offline proxy + export helpers)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: Cargo check (release)
+        run: cargo check --release --manifest-path src-tauri/Cargo.toml --locked

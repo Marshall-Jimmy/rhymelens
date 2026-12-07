@@ -1,6 +1,8 @@
 import type { LyricLine, Song } from '../lyrics/types'
 import { extractSharedUrl, parseLrc, parsePlaylistId } from './lrc'
 import { apiFetch, hasApiBase, apiUrl, DESKTOP_PROXY_PORT } from './apiBase'
+import { classifyLyricResult, type LyricResult } from './lyricResult'
+import { throwIfAborted } from './cancel'
 
 const API = '/ne'
 
@@ -50,9 +52,10 @@ function toTrack(t: any): NeTrack | null {
  * 歌单详情接口只带回前几首完整曲目，其余只有 trackIds。
  * 按 id 分批（每批 100 首）向 /api/v3/song/detail 换详情，保证整歌单都能列出。
  */
-async function fetchTrackDetails(ids: number[]): Promise<NeTrack[]> {
+async function fetchTrackDetails(ids: number[], signal?: AbortSignal): Promise<NeTrack[]> {
   const out: NeTrack[] = []
   for (let i = 0; i < ids.length; i += 100) {
+    throwIfAborted(signal)
     const batch = ids.slice(i, i + 100)
     if (!batch.length) continue
     try {
@@ -60,6 +63,7 @@ async function fetchTrackDetails(ids: number[]): Promise<NeTrack[]> {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: 'c=' + encodeURIComponent(JSON.stringify(batch.map((id) => ({ id })))),
+        signal,
       })
       if (!r.ok) continue
       const j = await r.json()
@@ -77,14 +81,14 @@ async function fetchTrackDetails(ids: number[]): Promise<NeTrack[]> {
 /** 把「分享文本 / 完整链接 / 163cn.tv 短链 / 纯数字」统一成歌单 ID。
  *  短链要先经服务端跟随 302；浏览器直接 fetch 会被 CORS 挡掉，拿不到最终 URL。
  */
-export async function resolvePlaylistId(input: string): Promise<string | null> {
+export async function resolvePlaylistId(input: string, signal?: AbortSignal): Promise<string | null> {
   const direct = parsePlaylistId(input)
   if (direct) return direct
   const url = extractSharedUrl(input)
   if (!url || !/^https?:\/\//i.test(url)) return null
   try {
     // 短链会变（同一个短码可能被改指向），别吃 10 分钟的缓存
-    const r = await apiFetch(`${API}/resolve?url=${encodeURIComponent(url)}&_=${Date.now()}`)
+    const r = await apiFetch(`${API}/resolve?url=${encodeURIComponent(url)}&_=${Date.now()}`, { signal })
     if (!r.ok) return null
     const j = await r.json()
     return j?.id || parsePlaylistId(j?.finalUrl || '')
@@ -93,8 +97,8 @@ export async function resolvePlaylistId(input: string): Promise<string | null> {
   }
 }
 
-export async function fetchPlaylist(id: string): Promise<NePlaylist> {
-  const r = await apiFetch(`${API}/api/v6/playlist/detail?id=${encodeURIComponent(id)}`)
+export async function fetchPlaylist(id: string, signal?: AbortSignal): Promise<NePlaylist> {
+  const r = await apiFetch(`${API}/api/v6/playlist/detail?id=${encodeURIComponent(id)}`, { signal })
   if (!r.ok) throw new Error(`歌单请求失败（HTTP ${r.status}）`)
   const j = await r.json()
   if (j?.code && j.code !== 200) throw new Error(j.message || `接口返回 ${j.code}`)
@@ -106,7 +110,7 @@ export async function fetchPlaylist(id: string): Promise<NePlaylist> {
 
   // 详情数量明显少于 trackIds 时才补拉，避免多一次请求
   if (trackIds.length > tracks.length) {
-    const detailed = await fetchTrackDetails(trackIds)
+    const detailed = await fetchTrackDetails(trackIds, signal)
     if (detailed.length) {
       // 按 trackIds 原序排列，保留歌单顺序
       const byId = new Map(detailed.map((t) => [t.id, t]))
@@ -127,12 +131,30 @@ export async function fetchPlaylist(id: string): Promise<NePlaylist> {
 
 export type LyricPayload = { lrc: string; translated: string }
 
-export async function fetchLyric(songId: number): Promise<LyricPayload> {
-  const r = await apiFetch(`${API}/api/song/lyric?id=${songId}&lv=-1&kv=-1&tv=-1`)
-  if (!r.ok) return { lrc: '', translated: '' }
-  const j = await r.json()
-  return { lrc: j?.lrc?.lyric ?? '', translated: j?.tlyric?.lyric ?? '' }
+export async function fetchLyricResult(songId: number, signal?: AbortSignal): Promise<LyricResult> {
+  const r = await apiFetch(`${API}/api/song/lyric?id=${songId}&lv=-1&kv=-1&tv=-1`, { signal })
+  if (!r.ok) {
+    return {
+      kind: r.status === 429 || r.status >= 500 ? 'retryable' : 'unavailable',
+      reason: `HTTP ${r.status}`,
+    }
+  }
+  let j: any = null
+  try {
+    j = await r.json()
+  } catch {
+    return { kind: 'retryable', reason: '上游不是 JSON' }
+  }
+  return classifyLyricResult(j)
 }
+
+export async function fetchLyric(songId: number, signal?: AbortSignal): Promise<LyricPayload> {
+  const r = await fetchLyricResult(songId, signal)
+  return r.kind === 'ok' ? { lrc: r.lrc, translated: r.translated } : { lrc: '', translated: '' }
+}
+
+export type { LyricResult } from './lyricResult'
+export { classifyLyricResult } from './lyricResult'
 
 /**
  * 一次拿回整批歌词：桌面端走 Rust 8 线程并发，网页端走 Node 的 8 worker 池。
@@ -141,29 +163,28 @@ export async function fetchLyric(songId: number): Promise<LyricPayload> {
 export async function fetchLyricsBatch(
   ids: number[],
   onChunk?: (done: number, total: number) => void,
-): Promise<Record<number, LyricPayload>> {
-  const out: Record<number, LyricPayload> = {}
+  signal?: AbortSignal,
+): Promise<Record<number, LyricResult>> {
+  const out: Record<number, LyricResult> = {}
   for (let i = 0; i < ids.length; i += 150) {
+    throwIfAborted(signal)
     const chunk = ids.slice(i, i + 150)
     if (!chunk.length) continue
     try {
-      const r = await apiFetch(`${API}/batch/lyrics?ids=${chunk.join(',')}`)
+      const r = await apiFetch(`${API}/batch/lyrics?ids=${chunk.join(',')}`, { signal })
       if (!r.ok) continue
       const j = await r.json()
-      const lyrics = j?.lyrics || {}
-      for (const [k, v] of Object.entries(lyrics)) {
+      // 新契约是 results；同时兼容旧代理的 lyrics，便于灰度发布
+      const raw = j?.results || j?.lyrics || {}
+      for (const [k, v] of Object.entries(raw)) {
         const id = Number(k)
-        if (Number.isFinite(id) && v && typeof v === 'object') {
-          out[id] = {
-            lrc: typeof (v as any).lrc === 'string' ? (v as any).lrc : '',
-            translated: typeof (v as any).translated === 'string' ? (v as any).translated : '',
-          }
-        }
+        if (Number.isFinite(id)) out[id] = classifyLyricResult(v)
       }
     } catch {
-      // 整批失败不致命：缺失的曲目会在 buildSongs 里逐首重试
+      // 整批失败不致命：缺失项会在 pipeline 里有界重试
+    } finally {
+      onChunk?.(Math.min(i + 150, ids.length), ids.length)
     }
-    onChunk?.(Math.min(i + 150, ids.length), ids.length)
   }
   return out
 }
@@ -192,9 +213,9 @@ export function audioUrlFor(song: import('../lyrics/types').Song): string {
 }
 
 /** 把网易云曲目变成应用里的 Song */
-export async function toSong(track: NeTrack, lyric?: LyricPayload): Promise<Song> {
+export async function toSong(track: NeTrack, lyric?: LyricPayload, signal?: AbortSignal): Promise<Song> {
   // 批量导入时歌词已经由 Rust/Node 并发取回，这里只做本地解析，不再发请求。
-  const { lrc } = lyric ?? (await fetchLyric(track.id))
+  const { lrc } = lyric ?? (await fetchLyric(track.id, signal))
   const parsed = parseLrc(lrc)
   // 没有歌词也照常导入：播放器会显示「这首歌没有歌词」，
   // 不能因为拿不到 LRC 就把整首歌丢掉（用户会以为导入失败了）。

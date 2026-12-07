@@ -88,3 +88,20 @@ describe('音节切分（英文，CMU）', () => {
     expect(s[0].strict.startsWith('~')).toBe(true)
   })
 })
+
+describe('多读音与弱读尾', () => {
+  it('多读音词保留 alternatives 但不进严格档', async () => {
+    await ensureEnDict()
+    const read = buildLine('read').filter((s) => s.word)
+    expect(read.length).toBeGreaterThan(0)
+    expect(read.every((s) => s.ambiguous === true)).toBe(true)
+    expect(read.some((s) => !!s.alternatives?.length)).toBe(true)
+  })
+
+  it('弱读尾音节被标记，不能单独成严格韵', async () => {
+    await ensureEnDict()
+    const nation = buildLine('nation')
+    expect(nation.some((s) => s.weakTail)).toBe(true)
+    expect(nation[nation.length - 1].weakTail).toBe(true)
+  })
+})

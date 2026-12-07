@@ -40,11 +40,41 @@ fn silent_curl() -> Command {
 const EAPI_KEY: &[u8; 16] = b"e82ckenh8dichen8";
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 const NE: &str = "https://music.163.com";
+const QR_TTL_MS: u64 = 180_000;
+
+fn trusted_origin(headers: &HashMap<String, String>) -> bool {
+    match headers.get("origin") {
+        None => true,
+        Some(o) => {
+            let host = o
+                .trim()
+                .split("://")
+                .nth(1)
+                .unwrap_or("")
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            matches!(host.as_str(), "tauri.localhost" | "localhost" | "127.0.0.1")
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Default)]
 pub struct State {
     pub cookie: Mutex<String>,
-    pub sessions: Mutex<HashMap<String, String>>,
+    /** unikey -> (设备指纹 cookie, 创建时间毫秒)，二维码会话 3 分钟过期 */
+    pub sessions: Mutex<HashMap<String, (String, u64)>>,
 }
 
 fn hex_decode(s: &str) -> Vec<u8> {
@@ -343,10 +373,54 @@ fn url_decode(s: &str) -> String {
  * 并发 GET，一次请求把整批拿回来；reqwest 的 GET 没有 POST 空 body 的问题，
  * 不需要再启 curl 进程（也就不会再弹 cmd 窗口）。
  */
+/// 单次歌词响应归类。只有明确的 200 响应才算「无歌词」；
+/// 认证失败 / 限流 / 超时 / 非 JSON 都不能折成无歌词，否则前端不会重试。
+fn classify_lyric(status: u16, text: &str) -> serde_json::Value {
+    let retry = |reason: &str| serde_json::json!({ "kind": "retryable", "reason": reason });
+    let unavailable = |reason: &str| serde_json::json!({ "kind": "unavailable", "reason": reason });
+    if text.trim().is_empty() {
+        return retry("上游返回空内容");
+    }
+    if status == 429 || status >= 500 {
+        return retry(format!("上游 HTTP {status}").as_str());
+    }
+    if status >= 400 {
+        return unavailable(format!("上游 HTTP {status}").as_str());
+    }
+    let value: serde_json::Value = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(_) => return retry("上游不是 JSON"),
+    };
+    let code = value.get("code").and_then(|v| v.as_i64()).unwrap_or(200);
+    if code == 200 {
+        let lrc = value
+            .get("lrc")
+            .and_then(|v| v.get("lyric"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if lrc.trim().is_empty() {
+            return serde_json::json!({ "kind": "no_lyrics" });
+        }
+        let translated = value
+            .get("tlyric")
+            .and_then(|v| v.get("lyric"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        return serde_json::json!({ "kind": "ok", "lrc": lrc, "translated": translated });
+    }
+    if code == 429 || code >= 500 {
+        retry(format!("上游业务码 {code}").as_str())
+    } else {
+        unavailable(format!("上游业务码 {code}").as_str())
+    }
+}
+
 fn batch_lyrics(ids: &[String], cookie: &str, client: &Client) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     if ids.is_empty() {
-        return serde_json::json!({ "lyrics": map });
+        return serde_json::json!({ "results": map });
     }
     let cursor = AtomicUsize::new(0);
     let out = Mutex::new(&mut map);
@@ -365,34 +439,27 @@ fn batch_lyrics(ids: &[String], cookie: &str, client: &Client) -> serde_json::Va
                 }
                 let id = &ids[i];
                 let url = format!("{NE}/api/song/lyric?id={id}&lv=-1&kv=-1&tv=-1");
-                let text = client
+                let result = match client
                     .get(&url)
                     .header("User-Agent", UA)
                     .header("Referer", "https://music.163.com/")
                     .header("Cookie", cookie)
                     .send()
-                    .and_then(|r| r.text())
-                    .unwrap_or_default();
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-                let lrc = value
-                    .get("lrc")
-                    .and_then(|v| v.get("lyric"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let translated = value
-                    .get("tlyric")
-                    .and_then(|v| v.get("lyric"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                {
+                    Ok(resp) => {
+                        let status = resp.status().as_u16();
+                        let text = resp.text().unwrap_or_default();
+                        classify_lyric(status, &text)
+                    }
+                    Err(_) => serde_json::json!({ "kind": "retryable", "reason": "网络请求失败" }),
+                };
                 if let Ok(mut m) = out.lock() {
-                    m.insert(id.clone(), serde_json::json!({ "lrc": lrc, "translated": translated }));
+                    m.insert(id.clone(), result);
                 }
             });
         }
     });
-    serde_json::json!({ "lyrics": map })
+    serde_json::json!({ "results": map })
 }
 
 fn handle(mut stream: TcpStream, state: Arc<State>, cookie_file: std::path::PathBuf) {
@@ -409,7 +476,19 @@ fn handle(mut stream: TcpStream, state: Arc<State>, cookie_file: std::path::Path
     if !req.path.starts_with("/ne/") {
         return respond(&mut stream, 404, "text/plain", "not found");
     }
+    if req.path.len() > 4096 || req.body.len() > 1_048_576 {
+        return respond(&mut stream, 413, "text/plain", "request too large");
+    }
     let p = &req.path[3..];
+    let allow_origin = req
+        .headers
+        .get("origin")
+        .filter(|_| trusted_origin(&req.headers))
+        .cloned()
+        .unwrap_or_else(|| "http://127.0.0.1".to_string());
+    if (p.starts_with("/login/") || p == "/batch/lyrics") && !trusted_origin(&req.headers) {
+        return respond(&mut stream, 403, "text/plain", "forbidden origin");
+    }
     let client = http();
 
     match p {
@@ -424,8 +503,8 @@ fn handle(mut stream: TcpStream, state: Arc<State>, cookie_file: std::path::Path
                     let code = if has_range { 206u16 } else { 200u16 };
                     let reason = if has_range { "Partial Content" } else { "OK" };
                     let header = format!(
-                        "HTTP/1.1 {code} {reason}\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nX-Audio-Source: {source}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-                        body.len()
+                        "HTTP/1.1 {code} {reason}\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nX-Audio-Source: {source}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: {allow_origin}\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                        body.len(), allow_origin = allow_origin
                     );
                     let _ = stream.write_all(header.as_bytes());
                     let _ = stream.write_all(&body);
@@ -467,7 +546,12 @@ fn handle(mut stream: TcpStream, state: Arc<State>, cookie_file: std::path::Path
             if unikey.is_empty() {
                 return respond_json(&mut stream, &format!("{{\"error\":\"unikey failed\"}}"));
             }
-            state.sessions.lock().unwrap().insert(unikey.clone(), device);
+            let now = now_ms();
+            {
+                let mut sessions = state.sessions.lock().unwrap();
+                sessions.retain(|_, (_, at)| now.saturating_sub(*at) < QR_TTL_MS);
+                sessions.insert(unikey.clone(), (device, now));
+            }
             let json = format!(
                 "{{\"unikey\":\"{}\",\"qrUrl\":\"https://music.163.com/login?codekey={}\"}}",
                 json_escape(&unikey),
@@ -478,7 +562,11 @@ fn handle(mut stream: TcpStream, state: Arc<State>, cookie_file: std::path::Path
         "/login/check" => {
             let key = req.query.get("key").cloned().unwrap_or_default();
             let device = match state.sessions.lock().unwrap().get(&key).cloned() {
-                Some(c) => c,
+                Some((c, at)) if now_ms().saturating_sub(at) < QR_TTL_MS => c,
+                Some(_) => {
+                    state.sessions.lock().unwrap().remove(&key);
+                    return respond_json(&mut stream, "{\"code\":800,\"message\":\"二维码已过期\"}");
+                }
                 None => return respond_json(&mut stream, "{\"code\":800,\"message\":\"二维码已过期\"}"),
             };
             let obj = format!("{{\"key\":\"{}\",\"type\":3}}", json_escape(&key));
@@ -704,7 +792,7 @@ fn respond_bytes(stream: &mut TcpStream, code: u16, ct: &str, body: &[u8]) {
         _ => "OK",
     };
     let header = format!(
-        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -834,5 +922,28 @@ mod audio_tests {
         // 回归：官方直链强转 http 会触发 CDN 403，必须保持 https
         let url = "https://m704.music.126.net/abc.mp3";
         assert!(url.starts_with("https://"));
+    }
+}
+
+#[cfg(test)]
+mod lyric_contract_tests {
+    use super::*;
+
+    #[test]
+    fn classify_ok_and_no_lyrics() {
+        let ok = classify_lyric(200, r#"{"code":200,"lrc":{"lyric":"[00:00]词"}}"#);
+        assert_eq!(ok["kind"], "ok");
+        assert_eq!(ok["lrc"], "[00:00]词");
+        let empty = classify_lyric(200, r#"{"code":200,"lrc":{"lyric":""}}"#);
+        assert_eq!(empty["kind"], "no_lyrics");
+    }
+
+    #[test]
+    fn classify_failures_are_not_no_lyrics() {
+        assert_eq!(classify_lyric(429, "")["kind"], "retryable");
+        assert_eq!(classify_lyric(502, "bad")["kind"], "retryable");
+        assert_eq!(classify_lyric(200, "<html>")["kind"], "retryable");
+        assert_eq!(classify_lyric(200, r#"{"code":301}"#)["kind"], "unavailable");
+        assert_eq!(classify_lyric(403, "forbidden")["kind"], "unavailable");
     }
 }

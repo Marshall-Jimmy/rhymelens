@@ -1,3 +1,4 @@
+import { frameDue } from '../core/perf/frameLoop'
 /** 背景：封面柔光 / 纯黑 / 纯色 / 渐变 / 随机取色 / 流体 / 极光
  *
  *  「封面柔光」的目标是让人一眼看出「这就是这张封面」，而不是一团随机渐变。
@@ -90,7 +91,7 @@ export default function Background({ cover, songId }: { cover?: string; songId?:
     let prevT = -1
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop)
-      if (now - last < 33) return
+      if (!frameDue('camera', now, last, 33)) return
       last = now
       const ws = wave.instance
       if (!energy && now - tried > 1200) {

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useRef } from 'react'
+import { useModalFocus } from './ui/useModalFocus'
 import { createPortal } from 'react-dom'
 import { apiFetch } from '../core/import/apiBase'
 import { useAuth, type NeAccount } from '../state/auth'
@@ -64,17 +66,14 @@ export default function LoginDialog({
     }
   }, [loggedIn, tab, account?.userId])
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  const boxRef = useRef<HTMLDivElement>(null)
+  useModalFocus(boxRef, onClose)
 
   const vipLabel = useMemo(() => (account?.vipType ? '黑胶会员' : ''), [account])
 
   return createPortal(
     <div className="modal-mask" onClick={onClose}>
-      <div className="modal glass login-modal" data-origin="center center" onClick={(e) => e.stopPropagation()}>
+      <div ref={boxRef} className="modal glass login-modal" data-origin="center center" role="dialog" aria-modal="true" aria-label="网易云账号" onClick={(e) => e.stopPropagation()} tabIndex={-1}>
         <div className="modal__head">
           <div>
             <div className="modal__title">网易云账号</div>

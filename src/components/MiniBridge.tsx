@@ -9,24 +9,10 @@ import {
 import { useLibrary } from '../state/library'
 import { usePlayer } from '../state/player'
 import { usePreset } from '../state/preset'
-import { wave } from '../state/wave'
+import { playback, wave } from '../state/wave'
 import { stepSong } from '../core/audio/queue'
-
-/** 二分找当前行（和 LyricStage 的口径一致：+0.04s 提前量） */
-function lineIndexAt(times: number[], t: number): number {
-  if (!times.length) return 0
-  let lo = 0
-  let hi = times.length - 1
-  let hit = 0
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1
-    if (times[mid] <= t) {
-      hit = mid
-      lo = mid + 1
-    } else hi = mid - 1
-  }
-  return hit
-}
+import { activeLineAt, effectiveTime } from '../core/lyrics/clock'
+import { lyricRevision } from '../core/library/backup'
 
 /**
  * 主窗口侧的消息泵。4Hz 推送足够桌面歌词用了；不订阅高频的 time，
@@ -37,54 +23,70 @@ export default function MiniBridge() {
     let alive = true
     let unCmd: (() => void) | void
 
-    let lastSongSent = ''
+    let lastRevision = ''
+    let seq = 0
+    let miniVisible = true
+    let cachedSongId = ''
+    let cachedTimes: number[] = []
+
     const pushState = (force = false) => {
+      if (!miniVisible) return
       const st = usePlayer.getState()
       const song = useLibrary.getState().songs.find((s) => s.id === st.songId)
       if (!song) return
       const pr = usePreset.getState().preset
-      const times = song.lines.map((l) => l.t)
-      const sendLines = force || song.id !== lastSongSent
-      lastSongSent = song.id
+      if (song.id !== cachedSongId) {
+        cachedSongId = song.id
+        cachedTimes = song.lines.map((l) => l.t)
+      }
+      // 同 id 改歌词也要重发整份；只用 songId 判断会漏掉换 LRC
+      const revision = `${song.id}:${lyricRevision(song)}`
+      const full = force || revision !== lastRevision
+      lastRevision = revision
       const state: MiniState = {
+        seq: ++seq,
+        revision,
         songId: song.id,
         title: song.title,
         artist: song.artist,
         cover: song.cover || '',
-        idx: lineIndexAt(times, st.time - st.offset + 0.04),
+        idx: activeLineAt(cachedTimes, effectiveTime(st.time, st.offset)),
         time: st.time,
         duration: st.duration || song.duration,
         playing: st.playing,
         accent: pr.lyric.nowColor || pr.bg.colors[0] || '#ff4d5e',
         fontFamily: pr.font.family,
-        ...(sendLines ? { lines: song.lines.map((l) => ({ t: l.t, text: l.text })) } : {}),
+        ...(full ? { lines: song.lines.map((l) => ({ t: l.t, text: l.text })) } : {}),
       }
       void emitMiniState(state)
     }
 
     onMiniCommand((cmd) => {
       if (cmd === 'toggle') {
-        if (wave.instance) void wave.instance.playPause().catch(() => {})
+        if (playback.toggle) playback.toggle()
+        else if (wave.instance) void wave.instance.playPause().catch(() => {})
         pushState()
       } else if (cmd === 'prev' || cmd === 'next') {
         // 和主窗口共用队列逻辑：切歌保留播放态，交由 Transport 做交叉淡化。
         stepSong(cmd === 'next' ? 1 : -1)
-        pushState()
+        pushState(true)
       } else if (cmd === 'open-main') {
         void showMainWindow()
       } else if (cmd === 'close') {
         void hideMiniWindow()
-      } else if (cmd === 'sync') {
-        // 小窗刚打开时立刻补一帧完整歌词，不用等 250ms 的下一个 tick。
+      } else if (cmd === 'ready' || cmd === 'sync' || cmd === 'visible') {
+        // 小窗 listener 就绪后才握手；隐藏期间不发 tick，显示时补一帧完整快照
+        miniVisible = true
         pushState(true)
+      } else if (cmd === 'hidden') {
+        miniVisible = false
       }
     }).then((fn) => {
       unCmd = fn
       if (!alive) fn()
     })
 
-    pushState()
-    const timer = window.setInterval(pushState, 250)
+    const timer = window.setInterval(() => pushState(), 250)
 
     return () => {
       alive = false

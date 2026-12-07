@@ -1,3 +1,4 @@
+import { dprCap, frameDue } from '../core/perf/frameLoop'
 /**
  * 星河流的背景层。
  * 只负责开一块低分辨率画布、按 30fps 调 `drawStars`，绘制逻辑与导出共用一份。
@@ -34,7 +35,7 @@ export default function StarRiver({
     let dpr = 1
 
     const resize = () => {
-      dpr = Math.min(2, window.devicePixelRatio || 1)
+      dpr = dprCap()
       // 半分辨率足够：光点本身是柔和的高斯形状，放大不会糊
       canvas.width = Math.max(320, Math.round((window.innerWidth * dpr) / 2))
       canvas.height = Math.max(180, Math.round((window.innerHeight * dpr) / 2))
@@ -49,7 +50,7 @@ export default function StarRiver({
 
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop)
-      if (now - last < 33) return
+      if (!frameDue('stars', now, last, 33)) return
       last = now
       const t = wave.instance?.getCurrentTime?.() ?? now / 1000
       draw(t)

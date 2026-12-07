@@ -4,6 +4,7 @@
  * 参考 Mineradio 的 ripples-cover-depth：每次鼓点从封面高光位置荡开一圈。
  * 环的年龄用墙钟时间，音频时间只负责产生新环——否则暂停时会卡在最后一帧。
  */
+import { dprCap, frameDue } from '../core/perf/frameLoop'
 import { useEffect, useRef } from 'react'
 import { currentEnergy } from '../core/audio/energy'
 import { hexRgb } from '../core/bg/palette'
@@ -50,7 +51,7 @@ export default function Ripples({
     let H = 0
 
     const resize = () => {
-      const dpr = Math.min(2, window.devicePixelRatio || 1)
+      const dpr = dprCap()
       W = Math.max(320, Math.round((window.innerWidth * dpr) / 2))
       H = Math.max(180, Math.round((window.innerHeight * dpr) / 2))
       canvas.width = W
@@ -59,7 +60,7 @@ export default function Ripples({
 
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop)
-      if (now - last < 33) return
+      if (!frameDue('ripples', now, last, 33)) return
       last = now
       const rawT = wave.instance?.getCurrentTime?.() ?? 0
       const t = Number.isFinite(rawT) ? Math.max(0, rawT) : 0

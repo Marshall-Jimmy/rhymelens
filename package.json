@@ -11,7 +11,8 @@
     "app": "node server/serve.mjs --open",
     "serve": "node server/serve.mjs",
     "test": "vitest run",
-    "package": "node tools/package.mjs"
+    "package": "node tools/package.mjs",
+    "check:assets": "node tools/check_assets.mjs"
   },
   "dependencies": {
     "@fontsource/noto-sans-sc": "^5.3.1",

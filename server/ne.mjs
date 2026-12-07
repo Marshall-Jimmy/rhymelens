@@ -309,6 +309,34 @@ async function resolveAudio(id, reqHeaders) {
   throw new Error(failures.join(' | '))
 }
 
+/** 与 Rust 代理同一份歌词结果契约：只有明确 200 才算无歌词 */
+export function classifyLyric(status, text) {
+  const retry = (reason) => ({ kind: 'retryable', reason })
+  const unavailable = (reason) => ({ kind: 'unavailable', reason })
+  if (!text || !text.trim()) return retry('上游返回空内容')
+  if (status === 429 || status >= 500) return retry(`上游 HTTP ${status}`)
+  if (status >= 400) return unavailable(`上游 HTTP ${status}`)
+  let j
+  try {
+    j = JSON.parse(text)
+  } catch {
+    return retry('上游不是 JSON')
+  }
+  const code = Number.isFinite(j?.code) ? j.code : 200
+  if (code === 200) {
+    const lrc = typeof j?.lrc?.lyric === 'string' ? j.lrc.lyric : ''
+    if (!lrc.trim()) return { kind: 'no_lyrics' }
+    return {
+      kind: 'ok',
+      lrc,
+      translated: typeof j?.tlyric?.lyric === 'string' ? j.tlyric.lyric : '',
+    }
+  }
+  return code === 429 || code >= 500
+    ? retry(`上游业务码 ${code}`)
+    : unavailable(`上游业务码 ${code}`)
+}
+
 /**
  * connect 风格中间件：处理 /ne/*，其余交给下一个。
  */
@@ -324,9 +352,15 @@ export function createNeHandler() {
 
     const p = parsed.pathname.slice(3)
     const ids = parsed.searchParams.get('id') || ''
+    const cors = corsFor(req)
+    // 账号/歌词批量属于高权限接口：拒绝任意网页来源读取
+    if ((p.startsWith('/login/') || p === '/batch/lyrics') && !trustedOrigin(req)) {
+      res.writeHead(403, cors).end('forbidden origin')
+      return
+    }
 
     if (req.method === 'OPTIONS') {
-      res.writeHead(204, CORS).end()
+      res.writeHead(204, cors).end()
       return
     }
 
@@ -336,10 +370,10 @@ export function createNeHandler() {
       try {
         const r = await createLoginSession()
         // 二维码 session 的 cookie 不该被长缓存
-        res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+        res.writeHead(200, { ...cors, 'Cache-Control': 'no-store' })
         res.end(JSON.stringify(r))
       } catch (e) {
-        if (!res.headersSent) res.writeHead(502, CORS)
+        if (!res.headersSent) res.writeHead(502, cors)
         res.end('login qr failed: ' + (e?.message || 'unknown'))
       }
       return
@@ -348,16 +382,16 @@ export function createNeHandler() {
     if (p === '/login/check') {
       const key = parsed.searchParams.get('key') || ''
       if (!key) {
-        res.writeHead(400, CORS).end('missing key')
+        res.writeHead(400, cors).end('missing key')
         return
       }
       try {
         const r = await checkLoginSession(key)
         if (r.code === 803 && r.cookie) setCookie(r.cookie)
-        res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+        res.writeHead(200, { ...cors, 'Cache-Control': 'no-store' })
         res.end(JSON.stringify(r))
       } catch (e) {
-        if (!res.headersSent) res.writeHead(502, CORS)
+        if (!res.headersSent) res.writeHead(502, cors)
         res.end('login check failed: ' + (e?.message || 'unknown'))
       }
       return
@@ -366,10 +400,10 @@ export function createNeHandler() {
     if (p === '/login/status') {
       try {
         const account = isLoggedInCookie(NE_COOKIE) ? await getAccount(NE_COOKIE) : null
-        res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+        res.writeHead(200, { ...cors, 'Cache-Control': 'no-store' })
         res.end(JSON.stringify({ loggedIn: !!account, account }))
       } catch (e) {
-        res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+        res.writeHead(200, { ...cors, 'Cache-Control': 'no-store' })
         res.end(JSON.stringify({ loggedIn: false, account: null }))
       }
       return
@@ -382,7 +416,7 @@ export function createNeHandler() {
       } catch {
         /* ignore */
       }
-      res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+      res.writeHead(200, { ...cors, 'Cache-Control': 'no-store' })
       res.end(JSON.stringify({ ok: true }))
       return
     }
@@ -391,10 +425,10 @@ export function createNeHandler() {
       try {
         const uid = parsed.searchParams.get('uid') || ''
         const list = await getUserPlaylists(NE_COOKIE, uid)
-        res.writeHead(200, { ...CORS, 'Cache-Control': 'no-store' })
+        res.writeHead(200, { ...cors, 'Cache-Control': 'no-store' })
         res.end(JSON.stringify({ code: 200, playlists: list }))
       } catch (e) {
-        if (!res.headersSent) res.writeHead(502, CORS)
+        if (!res.headersSent) res.writeHead(502, cors)
         res.end('playlists failed: ' + (e?.message || 'unknown'))
       }
       return
@@ -403,14 +437,14 @@ export function createNeHandler() {
     // 音源解析（前端统一走这里）
     if (p === '/parse/audio') {
       if (!/^\d+$/.test(ids)) {
-        res.writeHead(400, CORS).end('missing id')
+        res.writeHead(400, cors).end('missing id')
         return
       }
       try {
         const hit = await resolveAudio(ids, req.headers)
         sendAudio(res, req, hit.res, hit.source)
       } catch (e) {
-        if (!res.headersSent) res.writeHead(502, CORS)
+        if (!res.headersSent) res.writeHead(502, cors)
         res.end('audio unavailable: ' + (e?.message || 'unknown'))
       }
       return
@@ -424,7 +458,7 @@ export function createNeHandler() {
       try {
         target = new URL(raw)
       } catch {
-        res.writeHead(400, CORS).end('bad url')
+        res.writeHead(400, cors).end('bad url')
         return
       }
       const host = target.hostname.toLowerCase()
@@ -434,7 +468,7 @@ export function createNeHandler() {
         host === '126.net' ||
         host.endsWith('.126.net')
       if (!allowed) {
-        res.writeHead(403, CORS).end('host not allowed')
+        res.writeHead(403, cors).end('host not allowed')
         return
       }
       try {
@@ -442,17 +476,17 @@ export function createNeHandler() {
         const up = hit.res
         if (up.statusCode && up.statusCode >= 400) {
           up.resume()
-          res.writeHead(up.statusCode, CORS).end('upstream ' + up.statusCode)
+          res.writeHead(up.statusCode, cors).end('upstream ' + up.statusCode)
           return
         }
         res.writeHead(200, {
-          ...CORS,
+          ...cors,
           'Content-Type': up.headers['content-type'] || 'image/jpeg',
           'Cache-Control': 'public, max-age=86400',
         })
         up.pipe(res)
       } catch (e) {
-        if (!res.headersSent) res.writeHead(502, CORS)
+        if (!res.headersSent) res.writeHead(502, cors)
         res.end('cover unavailable')
       }
       return
@@ -467,7 +501,7 @@ export function createNeHandler() {
       try {
         target = new URL(raw)
       } catch {
-        res.writeHead(400, CORS).end('bad url')
+        res.writeHead(400, cors).end('bad url')
         return
       }
       const host = target.hostname.toLowerCase()
@@ -477,7 +511,7 @@ export function createNeHandler() {
         host === 'music.163.com' ||
         host.endsWith('.music.163.com')
       if (!allowed) {
-        res.writeHead(403, CORS).end('host not allowed')
+        res.writeHead(403, cors).end('host not allowed')
         return
       }
       try {
@@ -487,20 +521,20 @@ export function createNeHandler() {
         // sendJson 自己会 stringify；传对象，别传已经 stringify 过的字符串（会被双重编码）
         await sendJson(res, { finalUrl, id: m ? m[1] : null })
       } catch (e) {
-        if (!res.headersSent) res.writeHead(502, CORS)
+        if (!res.headersSent) res.writeHead(502, cors)
         res.end('resolve failed: ' + (e?.message || 'unknown'))
       }
       return
     }
 
     // 批量歌词：导入歌单时一次请求拿回整批，避免前端逐首串行往返。
-    // 与桌面 Rust 代理 /batch/lyrics 返回同构：{ lyrics: { id: { lrc, translated } } }
+    // 与桌面 Rust 代理同构：{ results: { id: { kind, lrc?, translated?, reason? } } }
     if (p === '/batch/lyrics') {
       const ids = (parsed.searchParams.get('ids') || '')
         .split(',')
         .filter((s) => /^\d+$/.test(s))
         .slice(0, 300)
-      const lyrics = {}
+      const results = {}
       let cursor = 0
       const worker = async () => {
         for (;;) {
@@ -512,18 +546,14 @@ export function createNeHandler() {
               headers: NE_COOKIE ? { Cookie: NE_COOKIE } : {},
             })
             const text = (await readBody(up)).toString('utf8')
-            const j = JSON.parse(text)
-            lyrics[id] = {
-              lrc: j?.lrc?.lyric || '',
-              translated: j?.tlyric?.lyric || '',
-            }
-          } catch {
-            // 单首失败不拖垮整批；前端会对缺失项逐首重试
+            results[id] = classifyLyric(up.statusCode || 200, text)
+          } catch (e) {
+            results[id] = { kind: 'retryable', reason: e?.message || '网络请求失败' }
           }
         }
       }
       await Promise.all(Array.from({ length: Math.min(8, Math.max(1, ids.length)) }, worker))
-      await sendJson(res, { lyrics })
+      await sendJson(res, { results })
       return
     }
 
@@ -533,7 +563,7 @@ export function createNeHandler() {
     const isAudio = p === '/song/media/outer/url'
 
     if (!isPlaylist && !isLyric && !isSongDetail && !isAudio) {
-      res.writeHead(404, CORS).end('unsupported')
+      res.writeHead(404, cors).end('unsupported')
       return
     }
 
@@ -561,7 +591,7 @@ export function createNeHandler() {
       const { res: up } = await request(NE + p + parsed.search, opts)
       if (up.statusCode && up.statusCode >= 400) {
         up.resume()
-        res.writeHead(up.statusCode, CORS).end('upstream ' + up.statusCode)
+        res.writeHead(up.statusCode, cors).end('upstream ' + up.statusCode)
         return
       }
       if (isAudio) {
@@ -578,7 +608,7 @@ export function createNeHandler() {
         await sendJson(res, body)
       }
     } catch (e) {
-      if (!res.headersSent) res.writeHead(502, CORS)
+      if (!res.headersSent) res.writeHead(502, cors)
       res.end('proxy error: ' + (e?.message || 'unknown'))
     }
   }

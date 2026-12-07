@@ -4,7 +4,9 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::collections::{HashMap, HashSet};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -13,8 +15,53 @@ use tauri::path::BaseDirectory;
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EncodeProgress {
+    /** 只接受当前 job 的进度，避免多次导出串进度 */
+    pub job: String,
     pub ratio: f64,
     pub message: String,
+}
+
+/// 正在编码的子进程，按 jobId 独立管理，取消时只杀掉对应那一个
+static ENCODERS: LazyLock<Mutex<HashMap<String, Arc<Mutex<Option<Child>>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static CANCELLED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static STDERR_TAIL: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// 临时产物与旧成品备份的路径，单独成函数便于验证不会写错扩展名
+fn encode_paths(output: &Path) -> (PathBuf, PathBuf) {
+    let ext = output.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    (
+        output.with_extension(format!("{ext}.partial")),
+        output.with_extension(format!("{ext}.bak")),
+    )
+}
+
+fn is_cancelled(job: &str) -> bool {
+    CANCELLED.lock().map(|s| s.contains(job)).unwrap_or(false)
+}
+
+fn stderr_tail(job: &str) -> String {
+    STDERR_TAIL
+        .lock()
+        .map(|m| m.get(job).cloned().unwrap_or_default())
+        .unwrap_or_default()
+}
+
+/// 取消指定 job：杀进程、标记取消，进度/清理都由 encode 的收尾路径完成
+#[tauri::command]
+pub fn fast_export_cancel(job: String) -> Result<(), String> {
+    CANCELLED.lock().map_err(|e| e.to_string())?.insert(job.clone());
+    if let Some(handle) = ENCODERS.lock().map_err(|e| e.to_string())?.remove(&job) {
+        if let Ok(mut guard) = handle.lock() {
+            if let Some(child) = guard.take() {
+                let mut child = child;
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    Ok(())
 }
 
 fn safe_name(s: &str) -> String {
@@ -153,6 +200,7 @@ pub fn fast_export_video_batch(dir: String, start: u32, count: u32) -> Result<Ve
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EncodeOpts {
+    pub job: String,
     pub dir: String,
     pub output: String,
     pub fps: u32,
@@ -169,6 +217,13 @@ pub async fn fast_export_encode(app: AppHandle, opts: EncodeOpts) -> Result<Stri
     let ffmpeg = find_ffmpeg(&app);
     let base = Path::new(&opts.dir);
     let pattern = base.join("f%05d.jpg");
+    let job = opts.job.clone();
+    CANCELLED.lock().map_err(|e| e.to_string())?.remove(&job);
+    STDERR_TAIL.lock().map_err(|e| e.to_string())?.insert(job.clone(), String::new());
+
+    // 先写临时文件，成功后再替换正式产物；失败时旧成品保持原样
+    let output = PathBuf::from(&opts.output);
+    let (temp_output, _backup_hint) = encode_paths(&output);
 
     // 质量档位
     let (vcodec, preset, crf) = if opts.hardware {
@@ -189,7 +244,7 @@ pub async fn fast_export_encode(app: AppHandle, opts: EncodeOpts) -> Result<Stri
 
     let _ = app.emit(
         "fast-export-progress",
-        EncodeProgress { ratio: 0.0, message: "正在编码…".into() },
+        EncodeProgress { job: job.clone(), ratio: 0.0, message: "正在编码…".into() },
     );
 
     let mut args: Vec<String> = vec![
@@ -224,42 +279,111 @@ pub async fn fast_export_encode(app: AppHandle, opts: EncodeOpts) -> Result<Stri
     if opts.audio.is_some() {
         args.push("-c:a".into()); args.push("aac".into());
         args.push("-b:a".into()); args.push("192k".into());
+        // 短音频不能把画面截掉：apad 补静音，shortest 以视频长度为准
+        args.push("-af".into()); args.push("apad".into());
         args.push("-shortest".into());
     }
     args.push("-movflags".into()); args.push("+faststart".into());
     args.push("-progress".into()); args.push("pipe:1".into());
     args.push("-nostats".into());
-    args.push(opts.output.clone());
+    args.push(temp_output.to_string_lossy().into_owned());
 
-    let mut child = Command::new(&ffmpeg)
+    let child = Command::new(&ffmpeg)
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("启动 ffmpeg 失败：{}（路径 {}）", e, ffmpeg.display()))?;
 
+    let handle = Arc::new(Mutex::new(Some(child)));
+    ENCODERS.lock().map_err(|e| e.to_string())?.insert(job.clone(), handle.clone());
+    let (stdout, stderr) = {
+        let mut guard = handle.lock().map_err(|e| e.to_string())?;
+        let child = guard.as_mut().ok_or("ffmpeg 进程已被取消")?;
+        (
+            child.stdout.take().ok_or("无法读取 ffmpeg 进度")?,
+            child.stderr.take().ok_or("无法读取 ffmpeg 诊断")?,
+        )
+    };
+
+    // stderr 必须持续消费：只挂管道不读，输出一多子进程就会阻塞
+    let tail_job = job.clone();
+    std::thread::spawn(move || {
+        let mut tail = String::new();
+        for line in BufReader::new(stderr).lines().flatten() {
+            tail.push_str(&line);
+            tail.push('\n');
+            if tail.len() > 8192 {
+                let start = tail.len() - 8192;
+                tail = tail[start..].to_string();
+            }
+            if let Ok(mut map) = STDERR_TAIL.lock() {
+                map.insert(tail_job.clone(), tail.clone());
+            }
+        }
+    });
+
     let total_us = opts.total_frames as f64 * 1_000_000.0 / opts.fps.max(1) as f64;
-    let stdout = child.stdout.take().ok_or("无法读取 ffmpeg 进度")?;
     for line in BufReader::new(stdout).lines().flatten() {
         if let Some(v) = line.strip_prefix("out_time_us=") {
             if let Ok(us) = v.parse::<f64>() {
                 let ratio = (us / total_us).clamp(0.0, 1.0);
                 let _ = app.emit(
                     "fast-export-progress",
-                    EncodeProgress { ratio, message: format!("编码中 {}%", (ratio * 100.0) as u32) },
+                    EncodeProgress { job: job.clone(), ratio, message: format!("编码中 {}%", (ratio * 100.0) as u32) },
                 );
             }
         }
     }
 
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = {
+        let mut guard = handle.lock().map_err(|e| e.to_string())?;
+        match guard.as_mut() {
+            Some(c) => c.wait().map_err(|e| e.to_string())?,
+            None => return Err("导出已取消".into()),
+        }
+    };
+    ENCODERS.lock().map_err(|e| e.to_string())?.remove(&job);
+
+    if is_cancelled(&job) {
+        let _ = fs::remove_file(&temp_output);
+        CANCELLED.lock().map_err(|e| e.to_string())?.remove(&job);
+        return Err("导出已取消".into());
+    }
     if !status.success() {
-        return Err(format!("ffmpeg 编码失败（退出码 {}）", status.code().unwrap_or(-1)));
+        let _ = fs::remove_file(&temp_output);
+        let tail = stderr_tail(&job);
+        return Err(format!(
+            "ffmpeg 编码失败（退出码 {}）{}",
+            status.code().unwrap_or(-1),
+            if tail.is_empty() { String::new() } else { format!("：{}", tail.lines().last().unwrap_or("")) }
+        ));
+    }
+
+    // 同名替换：先把旧成品挪成 .bak，临时文件就位成功后再删 .bak；
+    // 任一步失败都把旧文件还原，绝不留下半成品覆盖用户已有视频。
+    if let Some(parent) = output.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let (_temp_hint, backup) = encode_paths(&output);
+    let had_old = output.exists();
+    if had_old {
+        let _ = fs::remove_file(&backup);
+        fs::rename(&output, &backup).map_err(|e| format!("备份旧成品失败：{e}"))?;
+    }
+    if let Err(e) = fs::rename(&temp_output, &output) {
+        if had_old {
+            let _ = fs::rename(&backup, &output);
+        }
+        return Err(format!("写入成品失败：{e}"));
+    }
+    if had_old {
+        let _ = fs::remove_file(&backup);
     }
 
     let _ = app.emit(
         "fast-export-progress",
-        EncodeProgress { ratio: 1.0, message: "编码完成".into() },
+        EncodeProgress { job, ratio: 1.0, message: "编码完成".into() },
     );
     Ok(opts.output)
 }
@@ -290,4 +414,17 @@ pub fn fast_export_capabilities(app: AppHandle) -> Result<serde_json::Value, Str
         "qsv": text.contains("h264_qsv"),
         "x264": text.contains("libx264"),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_paths_keep_extension() {
+        let (tmp, bak) = encode_paths(Path::new("D:/out/成片.mp4"));
+        assert_eq!(tmp.file_name().unwrap(), "成片.mp4.partial");
+        assert_eq!(bak.file_name().unwrap(), "成片.mp4.bak");
+        assert_eq!(tmp.parent(), bak.parent());
+    }
 }

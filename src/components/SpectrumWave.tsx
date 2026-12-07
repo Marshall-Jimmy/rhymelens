@@ -8,6 +8,7 @@
  * MediaElementSource，再建一个会抛 InvalidStateError；而且用 PCM 窗口
  * 可以做到「暂停/拖动时也显示该位置的频谱」，比抓实时输出更稳。
  */
+import { dprCap, frameDue } from '../core/perf/frameLoop'
 import { useEffect, useRef } from 'react'
 import { wave } from '../state/wave'
 import { usePlayer } from '../state/player'
@@ -77,7 +78,7 @@ export default function SpectrumWave({ className }: { className?: string }) {
     let cssH = 0
 
     const resize = () => {
-      const dpr = Math.min(2, window.devicePixelRatio || 1)
+      const dpr = dprCap()
       const r = canvas.getBoundingClientRect()
       cssW = Math.max(1, r.width)
       cssH = Math.max(1, r.height)
@@ -209,7 +210,7 @@ export default function SpectrumWave({ className }: { className?: string }) {
       // 30fps 足够；暂停时降到 ~10fps，省电
       const playing = usePlayer.getState().playing
       const gap = playing ? 33 : 100
-      if (now - last < gap) return
+      if (!frameDue('spectrum', now, last, gap)) return
       last = now
       draw(now)
     }

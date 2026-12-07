@@ -14,6 +14,8 @@
  * 再把行长按单元权重切分，同一单元内的字共享同一时间点。
  */
 
+import { graphemes } from './textSpan'
+
 export type CharTiming = {
   /** 每个字符的绝对时间（秒），长度等于 [...text].length */
   times: number[]
@@ -62,7 +64,7 @@ function buildUnits(chars: string[]): Unit[] {
  * @param text 行文本
  * @param start 行起始秒
  * @param end 行结束秒（下一句的时间，或按字数兜底）
- * @param wordT 如果已经有真实逐字时间就原样返回
+ * @param wordT 如果已经有真实逐字时间就原样返回（按 grapheme 计）
  */
 export function estimateCharTimes(
   text: string,
@@ -70,7 +72,7 @@ export function estimateCharTimes(
   end: number,
   wordT?: number[],
 ): number[] {
-  const chars = [...text]
+  const chars = graphemes(text)
   if (wordT && wordT.length === chars.length) return wordT
   const total = Math.max(0.35, (end > start ? end : start + chars.length * 0.16) - start)
   const units = buildUnits(chars)

@@ -44,6 +44,8 @@ type Win = {
   ambiguous: boolean
   seq: string
   loose: string
+  /** 多读音产生的其他宽松键，默认不进正押 */
+  looseKeys: string[]
   text: string
   syls: Syll[]
 }
@@ -141,6 +143,22 @@ export type SchemeAnalysis = {
 const LABEL = ['', '单押', '双押', '三押', '四押', '五押', '六押']
 const PATTERN_SET = ['AABB', 'ABAB', 'ABBA', 'AAAA', 'AABA', 'ABCB', 'AAAB']
 
+/** 多读音词：把每个合法读音代入宽松键，作为候选而不是正押 */
+function expandLooseKeys(slice: Syll[]): string[] {
+  let keys = [slice.map((s) => s.key).join('|')]
+  for (let i = 0; i < slice.length; i++) {
+    const alts = slice[i].alternatives
+    if (!alts?.length) continue
+    const base = keys.slice()
+    for (const alt of alts) {
+      for (const k of base) {
+        keys.push(k.split('|').map((part, j) => (j === i ? alt : part)).join('|'))
+      }
+    }
+  }
+  return Array.from(new Set(keys))
+}
+
 function makeWindows(lines: Syll[][]): Win[] {
   const out: Win[] = []
   lines.forEach((syls, line) => {
@@ -149,6 +167,8 @@ function makeWindows(lines: Syll[][]): Win[] {
       for (let start = 0; start + len <= n; start++) {
         const slice = syls.slice(start, start + len)
         if (slice.some((s) => !s.strict || s.key === 'none')) continue
+        // 弱读尾音节单独成窗时不是词级正押（nation 的 AH0N 不能单独和 motion 的 AH0N 算严格）
+        if (slice.every((s) => s.weakTail)) continue
         const words = new Set(slice.map((s) => `${s.at}:${s.len}`)).size
         out.push({
           line,
@@ -160,6 +180,7 @@ function makeWindows(lines: Syll[][]): Win[] {
           ambiguous: slice.some((s) => s.ambiguous),
           seq: slice.map((s) => s.strict).join('|'),
           loose: slice.map((s) => s.key).join('|'),
+          looseKeys: expandLooseKeys(slice),
           text: slice.map((s) => s.text).join(''),
           syls: slice,
         })
@@ -211,6 +232,13 @@ function classify(a: Win, b: Win): { kind: RhymeKind; distance: number } | null 
   return { kind: 'jump', distance }
 }
 
+function pairKey(a: Win, b: Win): string {
+  const id = (w: Win) => `${w.line}:${w.start}:${w.len}`
+  const x = id(a)
+  const y = id(b)
+  return x < y ? `${x}|${y}` : `${y}|${x}`
+}
+
 function collect(
   windows: Win[],
   used: Set<string>,
@@ -219,16 +247,19 @@ function collect(
   colorOf: Map<string, RhymeColor>,
   colorSlot: { n: number },
   allowInnerLoose = false,
+  strictPairs?: Set<string>,
 ) {
   const groups = new Map<string, Win[]>()
   for (const w of windows) {
-    // 多读音词（如 read）不能凭第一读音进严格档：它可能与 seed 同韵也可能不同，
-    // 与单读音命中混算会给出过强结论。只让它在宽松候选里以低置信度出现。
-    if (strict && w.ambiguous) continue
-    const k = strict ? w.seq : w.loose
-    const arr = groups.get(k)
-    if (arr) arr.push(w)
-    else groups.set(k, [w])
+    // 多读音词（如 read）与字母规则兜底都不进严格档：
+    // 前者可能与 seed 同韵也可能不同，后者只是拼写近似。
+    if (strict && (w.ambiguous || w.syls.some((s) => s.fallback))) continue
+    const keys = strict ? [w.seq] : w.looseKeys
+    for (const k of keys) {
+      const arr = groups.get(k)
+      if (arr) arr.push(w)
+      else groups.set(k, [w])
+    }
   }
 
   for (const [key, list] of groups) {
@@ -238,6 +269,8 @@ function collect(
         const a = list[i]
         const b = list[j]
         if (!strict && a.seq === b.seq) continue // 严韵已经处理过
+        // 宽松阶段只补严格阶段没接纳过的 span 对，避免同一处重复上色
+        if (!strict && strictPairs?.has(pairKey(a, b))) continue
         const d = Math.abs(a.line - b.line)
         const limit = a.tail && b.tail ? WINDOW_TAIL : WINDOW_OTHER
         if (d > limit) continue
@@ -358,6 +391,7 @@ export async function analyzeScheme(song: Song): Promise<SchemeAnalysis> {
   const colorSlot = { n: 0 }
 
   collect(windows, used, true, all, colorOf, colorSlot)
+  const strictPairs = new Set(all.map((m) => pairKey(m.a, m.b)))
   all.sort((x, y) => y.priority - x.priority)
 
   const accepted: Match[] = []
@@ -374,7 +408,7 @@ export async function analyzeScheme(song: Song): Promise<SchemeAnalysis> {
 
   // 严韵没覆盖到的位置，用宽韵补一遍（中文斜韵）
   const loose: Match[] = []
-  collect(windows, used, false, loose, colorOf, colorSlot)
+  collect(windows, used, false, loose, colorOf, colorSlot, false, strictPairs)
   loose.sort((x, y) => y.priority - x.priority)
   for (const m of loose) {
     const free = (w: Win) => w.syls.every((_, k) => !used.has(`${w.line}:${w.start + k}`))
@@ -395,9 +429,9 @@ export async function analyzeScheme(song: Song): Promise<SchemeAnalysis> {
   for (const w of windows) {
     if (!w.ambiguous && w.seq === w.loose) continue // 英文严韵已覆盖
   }
-  collect(windows, usedForInner, false, innerLoose, colorOf, colorSlot)
+  collect(windows, usedForInner, false, innerLoose, colorOf, colorSlot, false, strictPairs)
   innerLoose.length = 0
-  collect(windows, usedForInner, false, innerLoose, colorOf, colorSlot, true)
+  collect(windows, usedForInner, false, innerLoose, colorOf, colorSlot, true, strictPairs)
   const innerCandidates = innerLoose.filter(
     (m) => m.kind === 'inner' && m.near && freeForInner(m.a) && freeForInner(m.b),
   )

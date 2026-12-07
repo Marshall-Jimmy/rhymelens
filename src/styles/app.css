@@ -2296,6 +2296,12 @@ input {
 }
 .set-export:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
 .set-export:disabled { opacity: 0.6; }
+.set-export--cancel {
+  margin-top: 6px;
+  background: rgba(255, 77, 94, 0.14);
+  border-color: rgba(255, 77, 94, 0.35);
+  color: #ffb3bc;
+}
 .set-export--still {
   margin-top: 8px;
   font-weight: 600;

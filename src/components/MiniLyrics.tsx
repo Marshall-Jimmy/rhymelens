@@ -18,16 +18,23 @@ export default function MiniLyrics() {
   useEffect(() => {
     let alive = true
     let dispose: (() => void) | void
+    let lastSeq = -1
     onMiniState((s) => {
-      if (!alive) return
-      // 主窗口只在换曲 / 首次同步时发整首歌词，其余 tick 沿用缓存。
+      if (!alive || s.seq <= lastSeq) return // 丢弃乱序 / 重复消息
+      lastSeq = s.seq
+      // 只有 revision 变化才带整份歌词；其余 tick 沿用缓存
       setSt((prev) => ({ ...s, lines: s.lines ?? prev?.lines ?? [] }))
     }).then((fn) => {
       dispose = fn
       if (!alive) fn()
+      // listener 真正注册完才握手，避免主窗口 push 时这边还没订阅
+      void sendMiniCommand('ready')
     })
+    const onVis = () => void sendMiniCommand(document.hidden ? 'hidden' : 'visible')
+    document.addEventListener('visibilitychange', onVis)
     return () => {
       alive = false
+      document.removeEventListener('visibilitychange', onVis)
       dispose?.()
     }
   }, [])

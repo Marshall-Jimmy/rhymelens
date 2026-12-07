@@ -12,6 +12,8 @@ import type { Song } from '../core/lyrics/types'
 import { useLibrary } from '../state/library'
 import { usePlayer } from '../state/player'
 import { importTracks, type ImportProgress } from '../core/import/pipeline'
+import { isAbortError, throwIfAborted } from '../core/import/cancel'
+import { useModalFocus } from './ui/useModalFocus'
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 
@@ -46,57 +48,83 @@ export default function ImportDialog({
   const songs = useLibrary((s) => s.songs)
   const setSong = usePlayer((s) => s.setSong)
   const inputRef = useRef<HTMLInputElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  // 每次新请求都换 generation 并 abort 上一个：关闭弹窗或连续导入都不会被旧结果覆盖
+  const genRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
 
   const imported = useMemo(() => new Set(songs.map((s) => s.id)), [songs])
 
-  useEffect(() => {
-    inputRef.current?.focus()
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  const newTask = () => {
+    genRef.current += 1
+    abortRef.current?.abort()
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
+    return { gen: genRef.current, signal: ctrl.signal }
+  }
+  const alive = (gen: number) => gen === genRef.current && !abortRef.current?.signal.aborted
+  const close = () => {
+    genRef.current += 1
+    abortRef.current?.abort()
+    onClose()
+  }
+
+  useModalFocus(boxRef, close)
+  useEffect(() => () => {
+    genRef.current += 1
+    abortRef.current?.abort()
+  }, [])
 
   const load = async () => {
-    const id = await resolvePlaylistId(input)
-    if (!id) {
-      setErr('没认出歌单 ID，贴分享文本、短链或纯数字都行')
-      return
-    }
-    setErr('')
-    setLoading(true)
+    const { gen, signal } = newTask()
     try {
-      const next = await fetchPlaylist(id)
+      const id = await resolvePlaylistId(input, signal)
+      throwIfAborted(signal)
+      if (!id) {
+        if (alive(gen)) setErr('没认出歌单 ID，贴分享文本、短链或纯数字都行')
+        return
+      }
+      if (alive(gen)) {
+        setErr('')
+        setLoading(true)
+      }
+      const next = await fetchPlaylist(id, signal)
+      if (!alive(gen)) return
       setPl(next)
       setVisibleCount(80)
       if (next.tracks.length === 0) setErr('这个歌单是空的，或被设成了私密')
     } catch (e: any) {
+      if (isAbortError(e) || !alive(gen)) return
       setErr(e?.message ?? '拉取失败')
       setPl(null)
     } finally {
-      setLoading(false)
+      if (alive(gen)) setLoading(false)
     }
   }
 
   // 从「我的歌单」带入时自动解析一次
   useEffect(() => {
     if (!initialId) return
-    let alive = true
+    const { gen, signal } = newTask()
     setLoading(true)
     setErr('')
-    fetchPlaylist(initialId)
+    fetchPlaylist(initialId, signal)
       .then((next) => {
-        if (!alive) return
+        if (!alive(gen)) return
         setPl(next)
         setVisibleCount(80)
         if (!next.tracks.length) setErr('这个歌单是空的，或被设成了私密')
       })
-      .catch((e: any) => alive && setErr(e?.message ?? '拉取失败'))
-      .finally(() => alive && setLoading(false))
+      .catch((e: any) => {
+        if (!isAbortError(e) && alive(gen)) setErr(e?.message ?? '拉取失败')
+      })
+      .finally(() => {
+        if (alive(gen)) setLoading(false)
+      })
     return () => {
-      alive = false
+      if (gen === genRef.current) abortRef.current?.abort()
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialId])
 
   const mark = (id: number, on: boolean) =>
@@ -108,12 +136,16 @@ export default function ImportDialog({
     })
 
   const pick = async (t: NeTrack, openAfter = false) => {
+    const { gen, signal } = newTask()
     mark(t.id, true)
     try {
-      const song = await toSong(t)
+      const song = await toSong(t, undefined, signal)
+      throwIfAborted(signal)
+      if (!alive(gen)) return
       add(song)
       if (openAfter) setSong(song.id)
     } catch (e: any) {
+      if (isAbortError(e) || !alive(gen)) return
       setErr(`${t.name}：${e?.message ?? '导入失败'}`)
     } finally {
       mark(t.id, false)
@@ -125,36 +157,45 @@ export default function ImportDialog({
     [pl, imported],
   )
 
-  const pickAll = async () => {
-    if (!todo.length || progress) return
+  const runImport = async (batch: NeTrack[]) => {
+    const { gen, signal } = newTask()
     setErr('')
     setRetry([])
-    // 一次最多导到曲库上限；歌词在 Rust/Node 侧并发批量拉取。
-    const batch = todo.slice(0, MAX_BATCH)
     setProgress({ phase: 'lyrics', done: 0, total: batch.length })
+    try {
+      const result = await importTracks(batch, (p) => {
+        if (alive(gen)) setProgress(p)
+      }, signal)
+      throwIfAborted(signal)
+      if (!alive(gen)) return
+      setProgress(null)
+      if (result.ok.length) {
+        addMany(result.ok)
+        // 取消后不抢走正在播放的曲目
+        if (alive(gen)) setSong(result.ok[0].id)
+      }
+      if (result.failed.length) {
+        setRetry(result.failed)
+        setErr(`${result.failed.length} 首导入失败：${result.failed.slice(0, 3).map((t) => t.name).join('、')}${result.failed.length > 3 ? ' 等' : ''}`)
+      } else if (result.pendingLyric.length) {
+        setErr(`${result.pendingLyric.length} 首已导入但歌词待补齐（上游暂时拿不到，可稍后重新导入）`)
+      }
+    } catch (e: any) {
+      if (!isAbortError(e) && alive(gen)) {
+        setErr(e?.message ?? '导入失败')
+        setProgress(null)
+      }
+    }
+  }
 
-    const result = await importTracks(batch, setProgress)
-    setProgress(null)
-    if (result.ok.length) {
-      // 按歌单原序返回；首播曲就是最靠前的那首，不是最快返回的
-      addMany(result.ok)
-      setSong(result.ok[0].id)
-    }
-    if (result.failed.length) {
-      setRetry(result.failed)
-      setErr(`${result.failed.length} 首导入失败：${result.failed.slice(0, 3).map((t) => t.name).join('、')}${result.failed.length > 3 ? ' 等' : ''}`)
-    }
+  const pickAll = async () => {
+    if (!todo.length || progress) return
+    await runImport(todo.slice(0, MAX_BATCH))
   }
 
   const retryFailed = async () => {
     if (!retry.length || progress) return
-    setErr('')
-    setProgress({ phase: 'lyrics', done: 0, total: retry.length })
-    const result = await importTracks(retry, setProgress)
-    setProgress(null)
-    if (result.ok.length) addMany(result.ok)
-    setRetry(result.failed)
-    if (result.failed.length) setErr(`仍有 ${result.failed.length} 首失败，可再次重试`)
+    await runImport(retry)
   }
 
   const filtered = useMemo(() => {
@@ -169,14 +210,14 @@ export default function ImportDialog({
   const list = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
 
   return createPortal(
-    <div className="modal-mask" onClick={onClose}>
-      <div className="modal glass" data-origin="center center" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-mask" onClick={close}>
+      <div ref={boxRef} className="modal glass" data-origin="center center" role="dialog" aria-modal="true" aria-label="导入歌单" onClick={(e) => e.stopPropagation()} tabIndex={-1}>
         <div className="modal__head">
           <div>
             <div className="modal__title">导入歌单</div>
             <div className="modal__desc">贴网易云歌单链接，歌词带官方时间轴</div>
           </div>
-          <button className="modal__x" onClick={onClose} aria-label="关闭">
+          <button className="modal__x" onClick={close} aria-label="关闭">
             ×
           </button>
         </div>
