@@ -4,39 +4,42 @@ import { DeckController, type Deck, type DeckKey } from '../deckController'
 type Fake = Deck & { vol: number }
 
 const makeDeck = (key: DeckKey): Fake => {
-  let vol = 1
-  return {
+  const deck = {
     key,
-    vol,
+    vol: 1,
     play: vi.fn(() => Promise.resolve()),
     pause: vi.fn(),
-    setVolume: vi.fn((v: number) => { vol = v; (this as any).vol = v }),
-    getVolume: () => vol,
+    setVolume: vi.fn((v: number): void => { deck.vol = v }),
+    getVolume: (): number => deck.vol,
     destroy: vi.fn(),
     getCurrentTime: () => 0,
-  }
+  } satisfies Fake
+  return deck
 }
 
 let tick: ((now: number) => void) | undefined
 let decks: Fake[]
 let controller: DeckController
 let errors: string[]
+let playStates: boolean[]
 
 beforeEach(() => {
   decks = []
   errors = []
+  playStates = []
   vi.stubGlobal('requestAnimationFrame', (cb: (now: number) => void) => {
     tick = cb
     return 1
   })
   vi.stubGlobal('cancelAnimationFrame', () => {})
   controller = new DeckController({
-    create: () => {
-      const d = makeDeck(decks.length === 0 ? 'a' : 'b')
+    create: (key) => {
+      const d = makeDeck(key)
       decks.push(d)
       return d
     },
     onError: (m) => errors.push(m),
+    onPlayState: (playing) => playStates.push(playing),
     crossfadeSeconds: 1,
   })
 })
@@ -68,6 +71,7 @@ describe('DeckController', () => {
     expect(controller.getPhase()).toBe('stable')
     expect(controller.active()).toBe(decks[0])
     expect(controller.isPlayingWanted()).toBe(false)
+    expect(playStates).toEqual([false])
   })
 
   it('新轨 play 拒绝：abort 清理并上报错误', async () => {

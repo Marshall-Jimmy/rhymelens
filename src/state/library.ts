@@ -3,7 +3,7 @@ import type { Song } from '../core/lyrics/types'
 import { SONGS } from '../data'
 import { isCreditLine, isPlaceholderLine } from '../core/import/lrc'
 import { buildBackup, parseBackup, type OverrideMap } from '../core/library/backup'
-import { flushWrites, onWriteResult, scheduleWrite } from './persistence'
+import { onWriteResult, retryWrite, scheduleWrite } from './persistence'
 import { useAnnotations } from './annotations'
 
 const KEY = 'rhymelens.imported.v2'
@@ -181,8 +181,8 @@ function persist(songs: Song[], notice?: string) {
 type Library = {
   songs: Song[]
   saveState: SaveState
-  add: (s: Song) => void
-  addMany: (list: Song[]) => void
+  add: (s: Song) => MergeResult
+  addMany: (list: Song[]) => MergeResult
   remove: (id: string) => void
   clearImported: () => void
   isImported: (id: string) => boolean
@@ -207,11 +207,12 @@ export const useLibrary = create<Library>((set, get) => ({
           at: Date.now(),
         },
       })
-      return
+      return result
     }
     const notice = result.overflow.length ? `${result.overflow.length} 首因曲库已满未加入` : undefined
     set({ songs: result.songs })
     persist(result.songs, notice)
+    return result
   },
 
   addMany: (list) => {
@@ -224,11 +225,12 @@ export const useLibrary = create<Library>((set, get) => ({
           at: Date.now(),
         },
       })
-      return
+      return result
     }
     const notice = result.overflow.length ? `${result.overflow.length} 首因曲库已满未加入` : undefined
     set({ songs: result.songs })
     persist(result.songs, notice)
+    return result
   },
 
   remove: (id) => {
@@ -245,10 +247,7 @@ export const useLibrary = create<Library>((set, get) => ({
 
   isImported: (id) => !builtinIds.has(id),
 
-  retrySave: () => {
-    // flushWrites 会清掉 timer 和全部 pending，不存在旧任务覆盖新状态
-    flushWrites()
-  },
+  retrySave: () => retryWrite('library'),
 
   restoreBackup: (text) => {
     let parsed
