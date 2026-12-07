@@ -1,6 +1,6 @@
 import type { LyricLine, Song } from '../lyrics/types'
 import { extractSharedUrl, parseLrc, parsePlaylistId } from './lrc'
-import { apiFetch, hasApiBase, apiUrl } from './apiBase'
+import { apiFetch, hasApiBase, apiUrl, DESKTOP_PROXY_PORT } from './apiBase'
 
 const API = '/ne'
 
@@ -125,9 +125,9 @@ export async function fetchPlaylist(id: string): Promise<NePlaylist> {
   }
 }
 
-export async function fetchLyric(
-  songId: number,
-): Promise<{ lrc: string; translated: string }> {
+export type LyricPayload = { lrc: string; translated: string }
+
+export async function fetchLyric(songId: number): Promise<LyricPayload> {
   const r = await apiFetch(`${API}/api/song/lyric?id=${songId}&lv=-1&kv=-1&tv=-1`)
   if (!r.ok) return { lrc: '', translated: '' }
   const j = await r.json()
@@ -135,13 +135,52 @@ export async function fetchLyric(
 }
 
 /**
+ * 一次拿回整批歌词：桌面端走 Rust 8 线程并发，网页端走 Node 的 8 worker 池。
+ * 150 首从 50 轮串行往返变成 1~2 次请求，这是导入提速的主要来源。
+ */
+export async function fetchLyricsBatch(
+  ids: number[],
+  onChunk?: (done: number, total: number) => void,
+): Promise<Record<number, LyricPayload>> {
+  const out: Record<number, LyricPayload> = {}
+  for (let i = 0; i < ids.length; i += 150) {
+    const chunk = ids.slice(i, i + 150)
+    if (!chunk.length) continue
+    try {
+      const r = await apiFetch(`${API}/batch/lyrics?ids=${chunk.join(',')}`)
+      if (!r.ok) continue
+      const j = await r.json()
+      const lyrics = j?.lyrics || {}
+      for (const [k, v] of Object.entries(lyrics)) {
+        const id = Number(k)
+        if (Number.isFinite(id) && v && typeof v === 'object') {
+          out[id] = {
+            lrc: typeof (v as any).lrc === 'string' ? (v as any).lrc : '',
+            translated: typeof (v as any).translated === 'string' ? (v as any).translated : '',
+          }
+        }
+      }
+    } catch {
+      // 整批失败不致命：缺失的曲目会在 buildSongs 里逐首重试
+    }
+    onChunk?.(Math.min(i + 150, ids.length), ids.length)
+  }
+  return out
+}
+
+/**
  * 音源统一走代理解析端点（网页版同源服务 / 桌面版本地代理），
  * 这样登录态和音质档位对两版一致。代理未就绪时退回官方外链。
  */
-export const audioUrl = (songId: number) =>
-  hasApiBase()
+export const audioUrl = (songId: number) => {
+  // 桌面版：直接用固定的本地代理绝对地址，不依赖异步探测是否完成。
+  // 旧写法在探测完成前会退回官方外链，WebView2 直连 302 到 CDN 没有登录态与 Referer，
+  // 表现就是「有歌词但播不了」。代理端口恒定，直接拼即可。
+  if (isDesktop) return `http://127.0.0.1:${DESKTOP_PROXY_PORT}${API}/parse/audio?id=${songId}`
+  return hasApiBase()
     ? apiUrl(`${API}/parse/audio?id=${songId}`)
     : `https://music.163.com/song/media/outer/url?id=${songId}.mp3`
+}
 
 /**
  * 播放时再决定音源，不用存进 Song.audio 的那一刻写死。
@@ -153,8 +192,9 @@ export function audioUrlFor(song: import('../lyrics/types').Song): string {
 }
 
 /** 把网易云曲目变成应用里的 Song */
-export async function toSong(track: NeTrack): Promise<Song> {
-  const { lrc } = await fetchLyric(track.id)
+export async function toSong(track: NeTrack, lyric?: LyricPayload): Promise<Song> {
+  // 批量导入时歌词已经由 Rust/Node 并发取回，这里只做本地解析，不再发请求。
+  const { lrc } = lyric ?? (await fetchLyric(track.id))
   const parsed = parseLrc(lrc)
   // 没有歌词也照常导入：播放器会显示「这首歌没有歌词」，
   // 不能因为拿不到 LRC 就把整首歌丢掉（用户会以为导入失败了）。

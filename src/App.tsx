@@ -13,7 +13,9 @@ import Transport from './components/Transport'
 import ImportDialog from './components/ImportDialog'
 import LoginDialog from './components/LoginDialog'
 import MiniBridge from './components/MiniBridge'
+import SaveNotice from './components/SaveNotice'
 import { showMiniWindow } from './core/mini/bridge'
+import { stepSong } from './core/audio/queue'
 import { usePreset } from './state/preset'
 import { useUpdater } from './state/updater'
 import { useAuth } from './state/auth'
@@ -244,6 +246,7 @@ export default function App() {
       <MiniBridge />
       <Background cover={song.cover} songId={song.id} />
       <div className="app" ref={rootRef}>
+        <SaveNotice />
         <TopBar
           song={song}
           scheme={scheme}
@@ -256,11 +259,14 @@ export default function App() {
         <main className="main">
           <LyricStage song={song} scheme={scheme} />
         </main>
+        {/* 不要加 key={song.id}：切歌需要保留旧 deck 做等功率交叉淡化 */}
         <Transport
-          key={song.id}
           song={song}
           scheme={scheme}
           onImport={() => setImportOpen(true)}
+          onNext={() => {
+            stepSong(1)
+          }}
         />
       </div>
       {importOpen && (

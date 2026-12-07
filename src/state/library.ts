@@ -5,8 +5,8 @@ import { isCreditLine, isPlaceholderLine } from '../core/import/lrc'
 
 const KEY = 'rhymelens.imported.v2'
 const LEGACY = 'rhymelens.imported.v1'
-// localStorage 上限约 5M 字符；单首约 2~4KB，500 首约 1.5MB，留足余量。
-// 超过这个数会先截断再尝试写入（见 writeOut），不会把整库弄坏。
+// localStorage 上限约 5M 字符。超出时不再静默截断：宁可明确报「未保存」，
+// 也不能让用户以为 500 首都在，重开却只剩 30 首（见 writeOut 的注释）。
 const MAX_IMPORTED = 500
 
 const builtinIds = new Set(SONGS.map((s) => s.id))
@@ -50,6 +50,52 @@ function loadLocal(): Song[] {
   return []
 }
 
+/* ---------- 持久化（纯逻辑可测） ---------- */
+
+/** 落库内容：只存导入曲目，最多 MAX_IMPORTED 首，新导入的在前。 */
+export function serializeLibrary(songs: Song[]): string {
+  return JSON.stringify(songs.filter((s) => !builtinIds.has(s.id)).slice(0, MAX_IMPORTED))
+}
+
+export type SaveState =
+  | { status: 'saved'; at: number }
+  | { status: 'error'; message: string; at: number }
+  | { status: 'idle' }
+
+/**
+ * 写入失败时的处理原则：**保留上一次成功保存的数据，绝不截断后覆盖**。
+ * 截断会让界面与磁盘不一致（界面还是 50 首，重开只剩 30 首），是更隐蔽的数据丢失。
+ * 这里只把失败状态交给 UI 提示，并让用户能导出备份；磁盘内容保持原样。
+ */
+export function applyWrite(
+  write: (serialized: string) => void,
+  songs: Song[],
+): SaveState {
+  const at = Date.now()
+  try {
+    write(serializeLibrary(songs))
+    return { status: 'saved', at }
+  } catch (e: any) {
+    return {
+      status: 'error',
+      message: e?.name === 'QuotaExceededError' ? '浏览器存储空间不足' : (e?.message ?? '写入失败'),
+      at,
+    }
+  }
+}
+
+/** 导出可恢复的 JSON 备份：带上版本号，方便以后按 schema 迁移。 */
+export function backupJson(songs: Song[]): string {
+  return JSON.stringify(
+    { app: 'rhymelens', schema: 2, exportedAt: new Date().toISOString(), songs: serializeArray(songs) },
+    null,
+    2,
+  )
+}
+function serializeArray(songs: Song[]) {
+  return songs.filter((s) => !builtinIds.has(s.id)).slice(0, MAX_IMPORTED)
+}
+
 /**
  * 批量导入时 add() 会连着触发十几次，每次都 stringify 整库会很卡。
  * 这里合并到一次写入（150ms），页面关闭前再兜底 flush。
@@ -57,17 +103,10 @@ function loadLocal(): Song[] {
 let pending: Song[] | null = null
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 
-function writeOut(songs: Song[]) {
-  const imported = songs.filter((s) => !builtinIds.has(s.id)).slice(0, MAX_IMPORTED)
-  try {
-    localStorage.setItem(KEY, JSON.stringify(imported))
-  } catch {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(imported.slice(0, 30)))
-    } catch {
-      /* 存不下就只在内存里 */
-    }
-  }
+function writeOut(songs: Song[]): SaveState {
+  const state = applyWrite((serialized) => localStorage.setItem(KEY, serialized), songs)
+  useLibrary.setState({ saveState: state })
+  return state
 }
 
 function persist(songs: Song[]) {
@@ -88,16 +127,21 @@ if (typeof window !== 'undefined') {
 
 type Library = {
   songs: Song[]
+  /** 最近一次持久化结果，UI 用来提示「未保存」并给出备份入口 */
+  saveState: SaveState
   add: (s: Song) => void
   addMany: (list: Song[]) => void
   remove: (id: string) => void
   clearImported: () => void
   isImported: (id: string) => boolean
+  /** 立即重试保存（用户清理空间后可手动触发） */
+  retrySave: () => void
 }
 
 export const useLibrary = create<Library>((set, get) => ({
   // 导入的排在前面：日常用的就是这些，内置样例放后面当参考
   songs: [...loadLocal(), ...SONGS],
+  saveState: { status: 'idle' },
 
   add: (song) => {
     if (!isValidSong(song)) return
@@ -130,4 +174,12 @@ export const useLibrary = create<Library>((set, get) => ({
   },
 
   isImported: (id) => !builtinIds.has(id),
+
+  retrySave: () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    writeOut(get().songs)
+  },
 }))

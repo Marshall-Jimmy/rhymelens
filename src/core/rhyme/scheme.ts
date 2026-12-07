@@ -40,6 +40,8 @@ type Win = {
   rev: number
   /** 覆盖的单词数（英文用来看复合押） */
   words: number
+  /** 含多读音词：严格命中降为低置信度，不与单读音混算 */
+  ambiguous: boolean
   seq: string
   loose: string
   text: string
@@ -155,6 +157,7 @@ function makeWindows(lines: Syll[][]): Win[] {
           tail: start + len === n,
           rev: n - (start + len),
           words,
+          ambiguous: slice.some((s) => s.ambiguous),
           seq: slice.map((s) => s.strict).join('|'),
           loose: slice.map((s) => s.key).join('|'),
           text: slice.map((s) => s.text).join(''),
@@ -215,9 +218,13 @@ function collect(
   out: Match[],
   colorOf: Map<string, RhymeColor>,
   colorSlot: { n: number },
+  allowInnerLoose = false,
 ) {
   const groups = new Map<string, Win[]>()
   for (const w of windows) {
+    // 多读音词（如 read）不能凭第一读音进严格档：它可能与 seed 同韵也可能不同，
+    // 与单读音命中混算会给出过强结论。只让它在宽松候选里以低置信度出现。
+    if (strict && w.ambiguous) continue
     const k = strict ? w.seq : w.loose
     const arr = groups.get(k)
     if (arr) arr.push(w)
@@ -236,7 +243,7 @@ function collect(
         if (d > limit) continue
         const cls = classify(a, b)
         if (!cls) continue
-        if (!strict && cls.kind === 'inner') continue // 句中押只认严韵
+        if (!strict && cls.kind === 'inner' && !allowInnerLoose) continue // 句中押默认只认严韵
         const free = (w: Win) => w.syls.every((_, k2) => !used.has(`${w.line}:${w.start + k2}`))
         if (!free(a) || !free(b)) continue
         const colorKey = strict ? key : `~${key}`
@@ -380,6 +387,21 @@ export async function analyzeScheme(song: Song): Promise<SchemeAnalysis> {
     takeLine(m.b.line)
   }
 
+  // 句中宽韵（同辙/近音，未取到严韵者）：只作为虚线候选显示，
+  // 不进 accepted → 不参与 tags/统计，避免「句中同辙」被当成正式押韵。
+  const innerLoose: Match[] = []
+  const usedForInner = new Set(used)
+  const freeForInner = (w: Win) => w.syls.every((_, k) => !usedForInner.has(`${w.line}:${w.start + k}`))
+  for (const w of windows) {
+    if (!w.ambiguous && w.seq === w.loose) continue // 英文严韵已覆盖
+  }
+  collect(windows, usedForInner, false, innerLoose, colorOf, colorSlot)
+  innerLoose.length = 0
+  collect(windows, usedForInner, false, innerLoose, colorOf, colorSlot, true)
+  const innerCandidates = innerLoose.filter(
+    (m) => m.kind === 'inner' && m.near && freeForInner(m.a) && freeForInner(m.b),
+  )
+
   /* ---------- 标注 ---------- */
   const marks: Mark[][] = song.lines.map(() => [])
   const seen = song.lines.map(() => new Set<string>())
@@ -411,6 +433,14 @@ export async function analyzeScheme(song: Song): Promise<SchemeAnalysis> {
     if (m.b.tail) consider(m.b.line, m, true)
     if (!m.a.tail) consider(m.a.line, m, false)
     if (!m.b.tail) consider(m.b.line, m, false)
+  }
+
+  // 句中宽韵候选：只画虚线，不进 best/tags/stats。
+  // 用户能看到「这里同辙但不算正式押韵」，界面可解释，统计不被污染。
+  for (const m of innerCandidates) {
+    for (const w of [m.a, m.b]) {
+      for (const s of w.syls) addMark(w.line, s.at, s.len, m.color, true)
+    }
   }
 
   // 只按「每行的判定结果」上色：一行最多一处标注，画面不会被刷满，

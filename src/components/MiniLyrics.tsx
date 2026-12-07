@@ -19,7 +19,9 @@ export default function MiniLyrics() {
     let alive = true
     let dispose: (() => void) | void
     onMiniState((s) => {
-      if (alive) setSt(s)
+      if (!alive) return
+      // 主窗口只在换曲 / 首次同步时发整首歌词，其余 tick 沿用缓存。
+      setSt((prev) => ({ ...s, lines: s.lines ?? prev?.lines ?? [] }))
     }).then((fn) => {
       dispose = fn
       if (!alive) fn()
@@ -31,14 +33,15 @@ export default function MiniLyrics() {
   }, [])
 
   const idx = st?.idx ?? 0
+  const lines = st?.lines ?? []
   const rows = useMemo(() => {
-    if (!st?.lines?.length) return []
+    if (!lines.length) return []
     return [
-      { i: idx - 1, text: st.lines[idx - 1]?.text || '' },
-      { i: idx, text: st.lines[idx]?.text || '' },
-      { i: idx + 1, text: st.lines[idx + 1]?.text || '' },
-    ].filter((r) => r.i >= 0 && r.i < st.lines.length && r.text)
-  }, [st, idx])
+      { i: idx - 1, text: lines[idx - 1]?.text || '' },
+      { i: idx, text: lines[idx]?.text || '' },
+      { i: idx + 1, text: lines[idx + 1]?.text || '' },
+    ].filter((r) => r.i >= 0 && r.i < lines.length && r.text)
+  }, [lines, idx])
 
   const act = (cmd: MiniCommand) => {
     void sendMiniCommand(cmd)

@@ -29,8 +29,10 @@ export const usePlayer = create<PlayerStore>((set) => ({
   audioError: '',
   offset: 0,
 
+  // 切歌保留 playing：Apple Music 式的连续播放由播放器负责续播，
+  // 这里若把 playing 清成 false，交叉淡化的新轨会被立刻暂停。
   setSong: (id) =>
-    set({ songId: id, time: 0, duration: 0, playing: false, audioState: 'loading', audioError: '', offset: 0 }),
+    set((s) => ({ songId: id, time: 0, duration: 0, playing: s.playing, audioState: 'loading', audioError: '', offset: 0 })),
   setPlaying: (v) => set({ playing: v }),
   setTime: (t) => set({ time: t }),
   setDuration: (d) => set({ duration: d }),

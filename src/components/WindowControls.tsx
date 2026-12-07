@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { hideMiniWindow } from '../core/mini/bridge'
 
 const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
@@ -12,7 +13,11 @@ export default function WindowControls() {
     const w = getCurrentWindow()
     if (fn === 'minimize') await w.minimize()
     else if (fn === 'toggleMaximize') await w.toggleMaximize()
-    else await w.close()
+    else {
+      // 主窗关掉后 mini 会变成没有数据源的孤儿窗口，先一起收掉。
+      await hideMiniWindow()
+      await w.close()
+    }
   }
 
   return (

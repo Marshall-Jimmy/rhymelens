@@ -259,3 +259,13 @@ describe('制作信息行不参与押韵', () => {
     expect(r.tags[1]).toBeNull()
   })
 })
+
+describe('中文分级：句中宽韵只作虚线候选', () => {
+  it('句中同辙出虚线标注，但不抬高分子统计 inner', async () => {
+    const r = await analyzeScheme(song(['他说的话里有伤口', '我听的歌里没有忧']))
+    // 有 near 虚线标注（同辙候选可见）
+    expect(r.marks.flat().some((m) => m.near)).toBe(true)
+    // 但主统计里没有把它记成正式句中押
+    expect(r.stats.inner).toBe(0)
+  })
+})

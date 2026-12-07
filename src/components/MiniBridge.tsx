@@ -10,6 +10,7 @@ import { useLibrary } from '../state/library'
 import { usePlayer } from '../state/player'
 import { usePreset } from '../state/preset'
 import { wave } from '../state/wave'
+import { stepSong } from '../core/audio/queue'
 
 /** 二分找当前行（和 LyricStage 的口径一致：+0.04s 提前量） */
 function lineIndexAt(times: number[], t: number): number {
@@ -35,32 +36,16 @@ export default function MiniBridge() {
   useEffect(() => {
     let alive = true
     let unCmd: (() => void) | void
-    onMiniCommand((cmd) => {
-      const st = usePlayer.getState()
-      const songs = useLibrary.getState().songs
-      if (cmd === 'toggle') {
-        if (wave.instance) void wave.instance.playPause().catch(() => {})
-      } else if (cmd === 'prev' || cmd === 'next') {
-        const i = songs.findIndex((s) => s.id === st.songId)
-        if (i < 0 || songs.length < 2) return
-        const to = cmd === 'next' ? (i + 1) % songs.length : (i - 1 + songs.length) % songs.length
-        st.setSong(songs[to].id)
-      } else if (cmd === 'open-main') {
-        void showMainWindow()
-      } else if (cmd === 'close') {
-        void hideMiniWindow()
-      }
-    }).then((fn) => {
-      unCmd = fn
-      if (!alive) fn()
-    })
 
-    const timer = window.setInterval(() => {
+    let lastSongSent = ''
+    const pushState = (force = false) => {
       const st = usePlayer.getState()
       const song = useLibrary.getState().songs.find((s) => s.id === st.songId)
       if (!song) return
       const pr = usePreset.getState().preset
       const times = song.lines.map((l) => l.t)
+      const sendLines = force || song.id !== lastSongSent
+      lastSongSent = song.id
       const state: MiniState = {
         songId: song.id,
         title: song.title,
@@ -72,10 +57,34 @@ export default function MiniBridge() {
         playing: st.playing,
         accent: pr.lyric.nowColor || pr.bg.colors[0] || '#ff4d5e',
         fontFamily: pr.font.family,
-        lines: song.lines.map((l) => ({ t: l.t, text: l.text })),
+        ...(sendLines ? { lines: song.lines.map((l) => ({ t: l.t, text: l.text })) } : {}),
       }
       void emitMiniState(state)
-    }, 250)
+    }
+
+    onMiniCommand((cmd) => {
+      if (cmd === 'toggle') {
+        if (wave.instance) void wave.instance.playPause().catch(() => {})
+        pushState()
+      } else if (cmd === 'prev' || cmd === 'next') {
+        // 和主窗口共用队列逻辑：切歌保留播放态，交由 Transport 做交叉淡化。
+        stepSong(cmd === 'next' ? 1 : -1)
+        pushState()
+      } else if (cmd === 'open-main') {
+        void showMainWindow()
+      } else if (cmd === 'close') {
+        void hideMiniWindow()
+      } else if (cmd === 'sync') {
+        // 小窗刚打开时立刻补一帧完整歌词，不用等 250ms 的下一个 tick。
+        pushState(true)
+      }
+    }).then((fn) => {
+      unCmd = fn
+      if (!alive) fn()
+    })
+
+    pushState()
+    const timer = window.setInterval(pushState, 250)
 
     return () => {
       alive = false

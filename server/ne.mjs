@@ -493,6 +493,40 @@ export function createNeHandler() {
       return
     }
 
+    // 批量歌词：导入歌单时一次请求拿回整批，避免前端逐首串行往返。
+    // 与桌面 Rust 代理 /batch/lyrics 返回同构：{ lyrics: { id: { lrc, translated } } }
+    if (p === '/batch/lyrics') {
+      const ids = (parsed.searchParams.get('ids') || '')
+        .split(',')
+        .filter((s) => /^\d+$/.test(s))
+        .slice(0, 300)
+      const lyrics = {}
+      let cursor = 0
+      const worker = async () => {
+        for (;;) {
+          const i = cursor++
+          if (i >= ids.length) return
+          const id = ids[i]
+          try {
+            const { res: up } = await request(`${NE}/api/song/lyric?id=${id}&lv=-1&kv=-1&tv=-1`, {
+              headers: NE_COOKIE ? { Cookie: NE_COOKIE } : {},
+            })
+            const text = (await readBody(up)).toString('utf8')
+            const j = JSON.parse(text)
+            lyrics[id] = {
+              lrc: j?.lrc?.lyric || '',
+              translated: j?.tlyric?.lyric || '',
+            }
+          } catch {
+            // 单首失败不拖垮整批；前端会对缺失项逐首重试
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(8, Math.max(1, ids.length)) }, worker))
+      await sendJson(res, { lyrics })
+      return
+    }
+
     const isPlaylist = p === '/api/v6/playlist/detail'
     const isLyric = p === '/api/song/lyric'
     const isSongDetail = p === '/api/v3/song/detail'

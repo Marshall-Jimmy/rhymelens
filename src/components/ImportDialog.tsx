@@ -11,10 +11,17 @@ import {
 import type { Song } from '../core/lyrics/types'
 import { useLibrary } from '../state/library'
 import { usePlayer } from '../state/player'
+import { importTracks, type ImportProgress } from '../core/import/pipeline'
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 
-type Progress = { done: number; total: number }
+/** localStorage 曲库上限就是 500，再多也会被截断，不如明确告知 */
+const MAX_BATCH = 500
+const phaseLabel: Record<ImportProgress['phase'], string> = {
+  lyrics: '并发拉取歌词',
+  parse: '解析歌词与押韵',
+  done: '完成',
+}
 
 export default function ImportDialog({
   onClose,
@@ -30,8 +37,9 @@ export default function ImportDialog({
   const [pl, setPl] = useState<NePlaylist | null>(null)
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<Set<number>>(new Set())
-  const [progress, setProgress] = useState<Progress | null>(null)
+  const [progress, setProgress] = useState<ImportProgress | null>(null)
   const [visibleCount, setVisibleCount] = useState(80)
+  const [retry, setRetry] = useState<NeTrack[]>([])
 
   const add = useLibrary((s) => s.add)
   const addMany = useLibrary((s) => s.addMany)
@@ -120,40 +128,33 @@ export default function ImportDialog({
   const pickAll = async () => {
     if (!todo.length || progress) return
     setErr('')
-    // 大歌单一次导入全部会发出上千次歌词请求，这里限定单批数量
-    const queue = todo.slice(0, 150)
-    setProgress({ done: 0, total: queue.length })
+    setRetry([])
+    // 一次最多导到曲库上限；歌词在 Rust/Node 侧并发批量拉取。
+    const batch = todo.slice(0, MAX_BATCH)
+    setProgress({ phase: 'lyrics', done: 0, total: batch.length })
 
-    const made: Song[] = []
-    const failed: string[] = []
-    let done = 0
-    const worker = async () => {
-      for (;;) {
-        const t = queue.shift()
-        if (!t) return
-        mark(t.id, true)
-        try {
-          made.push(await toSong(t))
-        } catch {
-          failed.push(t.name)
-        } finally {
-          mark(t.id, false)
-          done++
-          setProgress({ done, total: queue.length })
-        }
-      }
-    }
-    await Promise.all([worker(), worker(), worker()])
+    const result = await importTracks(batch, setProgress)
     setProgress(null)
-    if (made.length) {
-      // 按歌单原始顺序落库，一次写入
-      made.sort((a, b) => queue.findIndex((t) => `ne-${t.id}` === a.id) - queue.findIndex((t) => `ne-${t.id}` === b.id))
-      addMany(made)
-      setSong(made[0].id)
+    if (result.ok.length) {
+      // 按歌单原序返回；首播曲就是最靠前的那首，不是最快返回的
+      addMany(result.ok)
+      setSong(result.ok[0].id)
     }
-    if (failed.length) {
-      setErr(`${failed.length} 首导入失败：${failed.slice(0, 3).join('、')}${failed.length > 3 ? ' 等' : ''}`)
+    if (result.failed.length) {
+      setRetry(result.failed)
+      setErr(`${result.failed.length} 首导入失败：${result.failed.slice(0, 3).map((t) => t.name).join('、')}${result.failed.length > 3 ? ' 等' : ''}`)
     }
+  }
+
+  const retryFailed = async () => {
+    if (!retry.length || progress) return
+    setErr('')
+    setProgress({ phase: 'lyrics', done: 0, total: retry.length })
+    const result = await importTracks(retry, setProgress)
+    setProgress(null)
+    if (result.ok.length) addMany(result.ok)
+    setRetry(result.failed)
+    if (result.failed.length) setErr(`仍有 ${result.failed.length} 首失败，可再次重试`)
   }
 
   const filtered = useMemo(() => {
@@ -194,7 +195,30 @@ export default function ImportDialog({
           </button>
         </div>
 
+        {progress && (
+          <div className="modal__progress" role="status" aria-live="polite">
+            <div className="modal__progress-head">
+              <span>{phaseLabel[progress.phase]}</span>
+              <span>
+                {progress.done}/{progress.total}
+                {progress.total ? ` · ${Math.round((progress.done / progress.total) * 100)}%` : ''}
+              </span>
+            </div>
+            <div className="modal__progress-track">
+              <i
+                style={{
+                  width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
         {err && <div className="modal__err">{err}</div>}
+        {!!retry.length && !progress && (
+          <button className="modal__all modal__retry" onClick={retryFailed}>
+            重试失败的 {retry.length} 首
+          </button>
+        )}
 
         {pl && (
           <>
@@ -216,9 +240,9 @@ export default function ImportDialog({
                 disabled={!todo.length || !!progress}
               >
                 {progress
-                  ? `${progress.done}/${progress.total}`
-                  : todo.length > 150
-                    ? '导入前 150 首'
+                  ? `导入中 ${progress.done}/${progress.total}`
+                  : todo.length > MAX_BATCH
+                    ? `导入前 ${MAX_BATCH} 首`
                     : '全部导入'}
               </button>
             </div>

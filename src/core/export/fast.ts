@@ -93,146 +93,144 @@ export async function fastExport({
   const totalFrames = Math.max(1, Math.ceil(total * fps))
   const job = `job-${Date.now()}`
 
-  // 1. 建临时目录
-  const dir = await invoke<string>('fast_export_begin', { job })
-
-  // 1.5 视频背景：先把用户选的视频抽成逐帧 JPEG。
-  // 抽帧失败就退回旧行为（静帧），不让整个导出挂掉。
-  let videoFrames: { dir: string; count: number } | null = null
-  if (opts.preset.bg.mode === 'video') {
-    const bg = useBgVideo.getState()
-    if (bg.url) {
-      try {
-        onProgress(0, '准备视频背景…')
-        const res = await fetch(bg.url)
-        const bytes = new Uint8Array(await res.arrayBuffer())
-        const m = bg.name.match(/\.([a-z0-9]+)$/i)
-        const ext = m ? `.${m[1].toLowerCase()}` : '.mp4'
-        const input = await invoke<string>('fast_export_write_file', {
-          dir,
-          name: `bgvideo${ext}`,
-          bytes: Array.from(bytes),
-        })
-        const count = await invoke<number>('fast_export_extract_video', {
-          opts: { dir, input, fps, from: startAt, duration: total },
-        })
-        if (count > 0) videoFrames = { dir, count }
-      } catch {
-        // 浏览器那边还有当前帧兜底；这里不打断导出
-      }
-    }
-  }
-
-  // 2. 离屏渲染全部帧：用普通 canvas，但脱离 DOM、不受 rAF 限制
-  const canvas = document.createElement('canvas')
-  canvas.width = W
-  canvas.height = H
-  const ctx = canvas.getContext('2d', { alpha: false })
-  if (!ctx) throw new Error('无法创建离屏画布')
-
-  // 封面预加载一次，避免每帧重复解码
-  const coverSrc = opts.song.cover
-  const cover = await new Promise<HTMLImageElement | null>((resolve) => {
-    if (!coverSrc) return resolve(null)
-    const img = new Image()
-    img.crossOrigin = 'anonymous'
-    img.onload = () => resolve(img)
-    img.onerror = () => resolve(null)
-    img.src = coverSrc
-  })
-
-  onProgress(0, '离屏渲染中…')
-  const BATCH = 12
-  let batch: Uint8Array[] = []
-
-  // 压缩帧到 JPEG：质量按档位，画面仍是同一套 drawFrame
-  const jpegQuality = quality === 'quality' ? 0.9 : quality === 'fast' ? 0.7 : 0.82
-
-  const flush = async (batchStart: number) => {
-    if (!batch.length) return
-    await invoke('fast_export_frames', { dir, start: batchStart, frames: batch })
-    batch = []
-  }
-
-  const V_BATCH = 24
-  let vBatchStart = -1
-  let vBatch: ImageBitmap[] = []
-
-  for (let i = 0; i < totalFrames; i++) {
-    const t = startAt + i / fps
-    let videoFrame: ImageBitmap | null = null
-    if (videoFrames && i < videoFrames.count) {
-      if (vBatchStart < 0 || i < vBatchStart || i >= vBatchStart + vBatch.length) {
-        for (const b of vBatch) b.close()
-        vBatchStart = i
-        const bufs = await invoke<number[][]>('fast_export_video_batch', {
-          dir: videoFrames.dir,
-          start: i,
-          count: V_BATCH,
-        })
-        vBatch = await Promise.all(
-          bufs.map((b) => createImageBitmap(new Blob([new Uint8Array(b)], { type: 'image/jpeg' }))),
-        )
-      }
-      videoFrame = vBatch[i - vBatchStart] || null
-    }
-    drawFrame(ctx, { ...opts, offset: opts.offset }, t, cover, videoFrame)
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/jpeg', jpegQuality),
-    )
-    if (blob) batch.push(await toBytes(blob))
-
-    if (batch.length >= BATCH) {
-      await flush(i - BATCH + 1)
-      onProgress(((i + 1) / totalFrames) * 0.6, `渲染 ${i + 1}/${totalFrames} 帧`)
-      // 每批让出主线程，保持界面响应
-      await new Promise((r) => setTimeout(r, 0))
-    }
-  }
-  await flush(totalFrames - (batch.length ? batch.length - 1 : 0))
-  for (const b of vBatch) b.close()
-
-  // 3. 音频与字幕
-  let audioPath: string | null = null
-  if (opts.withAudio !== false) {
-    const url = audioUrlFor(opts.song)
-    const bytes = await audioBytes(url)
-    if (bytes) {
-      audioPath = await invoke<string>('fast_export_write_file', {
-        dir,
-        name: 'audio.mp3',
-        bytes: Array.from(bytes),
-      })
-    }
-  }
-
-  let subtitlePath: string | null = null
-  if (subtitle) {
-    subtitlePath = await invoke<string>('fast_export_write_file', {
-      dir,
-      name: 'lyrics.srt',
-      bytes: Array.from(new TextEncoder().encode(buildSrt(opts))),
-    })
-  }
-
-  // 4. 让用户选输出位置
+  // 0. 先确认输出位置：用户取消就完全不建临时目录、不跑昂贵渲染。
   const target = await save({
     title: '导出韵脚检查视频',
     defaultPath: `${opts.song.title.replace(/[\\/:*?"<>|]/g, '_')}-韵脚检查.mp4`,
     filters: [{ name: 'MP4 视频', extensions: ['mp4'] }],
   })
-  if (!target) {
-    await invoke('fast_export_cleanup', { job }).catch(() => {})
-    throw new Error('已取消导出')
-  }
+  if (!target) throw new Error('已取消导出')
 
-  // 5. 监听编码进度
-  const unlisten = await listen<{ ratio: number; message: string }>(
-    'fast-export-progress',
-    (e) => onProgress(0.6 + e.payload.ratio * 0.4, e.payload.message),
-  )
-
+  // 1. 建临时目录。从这里开始的一切都必须在 finally 里清理干净。
+  const dir = await invoke<string>('fast_export_begin', { job })
+  let unlisten: (() => void) | null = null
+  let vBatch: ImageBitmap[] = []
   try {
+
+    // 1.5 视频背景：先把用户选的视频抽成逐帧 JPEG。
+    // 抽帧失败就退回旧行为（静帧），不让整个导出挂掉。
+    let videoFrames: { dir: string; count: number } | null = null
+    if (opts.preset.bg.mode === 'video') {
+      const bg = useBgVideo.getState()
+      if (bg.url) {
+        try {
+          onProgress(0, '准备视频背景…')
+          const res = await fetch(bg.url)
+          const bytes = new Uint8Array(await res.arrayBuffer())
+          const m = bg.name.match(/\.([a-z0-9]+)$/i)
+          const ext = m ? `.${m[1].toLowerCase()}` : '.mp4'
+          const input = await invoke<string>('fast_export_write_file', {
+            dir,
+            name: `bgvideo${ext}`,
+            bytes: Array.from(bytes),
+          })
+          const count = await invoke<number>('fast_export_extract_video', {
+            opts: { dir, input, fps, from: startAt, duration: total },
+          })
+          if (count > 0) videoFrames = { dir, count }
+        } catch {
+          // 浏览器那边还有当前帧兜底；这里不打断导出
+        }
+      }
+    }
+
+    // 2. 离屏渲染全部帧：用普通 canvas，但脱离 DOM、不受 rAF 限制
+    const canvas = document.createElement('canvas')
+    canvas.width = W
+    canvas.height = H
+    const ctx = canvas.getContext('2d', { alpha: false })
+    if (!ctx) throw new Error('无法创建离屏画布')
+
+    // 封面预加载一次，避免每帧重复解码
+    const coverSrc = opts.song.cover
+    const cover = await new Promise<HTMLImageElement | null>((resolve) => {
+      if (!coverSrc) return resolve(null)
+      const img = new Image()
+      img.crossOrigin = 'anonymous'
+      img.onload = () => resolve(img)
+      img.onerror = () => resolve(null)
+      img.src = coverSrc
+    })
+
+    onProgress(0, '离屏渲染中…')
+    const BATCH = 12
+    let batch: Uint8Array[] = []
+
+    // 压缩帧到 JPEG：质量按档位，画面仍是同一套 drawFrame
+    const jpegQuality = quality === 'quality' ? 0.9 : quality === 'fast' ? 0.7 : 0.82
+
+    const flush = async (batchStart: number) => {
+      if (!batch.length) return
+      await invoke('fast_export_frames', { dir, start: batchStart, frames: batch })
+      batch = []
+    }
+
+    const V_BATCH = 24
+    let vBatchStart = -1
+
+    for (let i = 0; i < totalFrames; i++) {
+      const t = startAt + i / fps
+      let videoFrame: ImageBitmap | null = null
+      if (videoFrames && i < videoFrames.count) {
+        if (vBatchStart < 0 || i < vBatchStart || i >= vBatchStart + vBatch.length) {
+          for (const b of vBatch) b.close()
+          vBatchStart = i
+          const bufs = await invoke<number[][]>('fast_export_video_batch', {
+            dir: videoFrames.dir,
+            start: i,
+            count: V_BATCH,
+          })
+          vBatch = await Promise.all(
+            bufs.map((b) => createImageBitmap(new Blob([new Uint8Array(b)], { type: 'image/jpeg' }))),
+          )
+        }
+        videoFrame = vBatch[i - vBatchStart] || null
+      }
+      drawFrame(ctx, { ...opts, offset: opts.offset }, t, cover, videoFrame)
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', jpegQuality),
+      )
+      if (!blob) throw new Error(`第 ${i + 1}/${totalFrames} 帧编码失败，导出已中止`)
+      batch.push(await toBytes(blob))
+
+      if (batch.length >= BATCH) {
+        await flush(i - BATCH + 1)
+        onProgress(((i + 1) / totalFrames) * 0.6, `渲染 ${i + 1}/${totalFrames} 帧`)
+        // 每批让出主线程，保持界面响应
+        await new Promise((r) => setTimeout(r, 0))
+      }
+    }
+    await flush(totalFrames - (batch.length ? batch.length - 1 : 0))
+
+    // 3. 音频与字幕
+    let audioPath: string | null = null
+    if (opts.withAudio !== false) {
+      const url = audioUrlFor(opts.song)
+      const bytes = await audioBytes(url)
+      if (bytes) {
+        audioPath = await invoke<string>('fast_export_write_file', {
+          dir,
+          name: 'audio.mp3',
+          bytes: Array.from(bytes),
+        })
+      }
+    }
+
+    let subtitlePath: string | null = null
+    if (subtitle) {
+      subtitlePath = await invoke<string>('fast_export_write_file', {
+        dir,
+        name: 'lyrics.srt',
+        bytes: Array.from(new TextEncoder().encode(buildSrt(opts))),
+      })
+    }
+
+    // 5. 监听编码进度
+    unlisten = await listen<{ ratio: number; message: string }>(
+      'fast-export-progress',
+      (e) => onProgress(0.6 + e.payload.ratio * 0.4, e.payload.message),
+    )
+
     const hardware = codec === 'hardware'
     await invoke<string>('fast_export_encode', {
       opts: {
@@ -249,7 +247,8 @@ export async function fastExport({
     onProgress(1, '导出完成')
     return target
   } finally {
-    unlisten()
+    unlisten?.()
+    for (const b of vBatch) b.close()
     await invoke('fast_export_cleanup', { job }).catch(() => {})
   }
 }

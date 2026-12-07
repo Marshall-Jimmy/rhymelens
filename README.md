@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Marshall-Jimmy/rhymelens/releases"><img alt="version" src="https://img.shields.io/badge/version-0.1.9-ff4d5e"></a>
+  <a href="https://github.com/Marshall-Jimmy/rhymelens/releases/latest"><img alt="version" src="https://img.shields.io/github/v/release/Marshall-Jimmy/rhymelens?color=ff4d5e&label=version"></a>
   <a href="https://github.com/Marshall-Jimmy/rhymelens/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-4a9eff"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows-4a9eff">
   <img alt="stack" src="https://img.shields.io/badge/stack-Tauri%202%20%7C%20React%2018%20%7C%20Vite-7b61ff">
@@ -168,6 +168,16 @@ releases/           打包产物（每个版本便携版 + 安装版，保留最
 
 `latest.json` 里的下载地址指向该 Release，公钥写在 `tauri.conf.json`，私钥绝不入库。
 
+发布前还需确认：
+
+- **Webview2 沙箱**：默认 `compat` 模式（关沙箱）是为绕开部分机器上的白屏问题。
+  在干净 Win10/Win11 上可试严格模式：`node tools/sandbox_mode.mjs strict && npm run package`；
+  白屏再切回 `compat`。详见 `tools/sandbox_mode.mjs`。
+- **素材授权**：内置音频与封面的逐项来源、授权状态见 [ASSETS.md](ASSETS.md)。
+  标记为「未确认」的素材在公开分发前建议替换为自制或明确授权的版本。
+- **CI**：`.github/workflows/ci.yml` 在每次 push/PR 跑 `npm ci`、`npm test`、
+  `npm run build`，包含曲库持久化与批量导入顺序的回归测试。
+
 ## 许可与说明
 
-代码以 [MIT](LICENSE) 开源。歌词 / 音频 / 封面等素材仅用于个人学习与效果演示，原曲版权归各自权利人所有，请勿商用。字体 Noto Sans SC 遵循 SIL Open Font License。项目不内置任何账号凭据。
+代码以 [MIT](LICENSE) 开源。歌词 / 音频 / 封面等素材仅用于个人学习与效果演示，原曲版权归各自权利人所有，请勿商用（逐项来源见 [ASSETS.md](ASSETS.md)）。字体 Noto Sans SC 遵循 SIL Open Font License。项目不内置任何账号凭据。

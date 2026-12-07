@@ -27,6 +27,8 @@ export type Syll = {
   coda: string
   /** 是否英文单词（英文只标整个词） */
   word: boolean
+  /** 英文词典多读音词：低置信度，不与单读音命中混算 */
+  ambiguous?: boolean
 }
 
 const HAN = /[\u3400-\u4dbf\u4e00-\u9fff]/
@@ -85,23 +87,36 @@ function enOnset(word: string): string {
   return w[0] ?? ''
 }
 
-/** 词典里的韵尾串：AEND|IHNG → [{strict:'AEND',vowel:'AE',coda:'ND'}, …] */
+/**
+ * 词典里的韵尾串（新格式）：`EH1D,IY1D` 是多读音，`EY1SH|AH0N` 是多音节。
+ * 重音数字保留在 key/strict 里：严格档从最后重音元音比到词尾，
+ * 因此 nation(EY1SH) 与 motion(OW1SH) 不会因弱读 AH0N 被判成完全同韵。
+ * 多读音词标 ambiguous=true，运行时按低置信度处理。
+ */
 function fromDict(word: string): Syll[] | null {
   const v = EN?.[word]
   if (!v) return null
-  return v.split('|').map((rime) => {
+  const prons = v.split(',')
+  const ambiguous = prons.length > 1
+  // 单读音取唯一一条；多读音取第一条作展示，靠 ambiguous 降置信度
+  const syls = prons[0].split('|')
+  return syls.map((rime) => {
     const vowel = VOWEL_PHON.exec(rime)?.[1] ?? rime
+    // 严格键含重音数字：read 的 EH1D 与 seed 的 IY1D 不会混。
+    // 宽松键（key）去掉重音数字，只留音素骨架，供「同辙/近音」候选使用。
+    const skeleton = rime.replace(/[0-9]/g, '')
     return {
       at: -1,
       len: 0,
       text: word,
       strict: rime,
-      key: rime,
+      key: skeleton,
       tone: 0,
       initial: enOnset(word),
       vowel,
       coda: rime.slice(vowel.length),
       word: true,
+      ambiguous,
     }
   })
 }

@@ -11,6 +11,31 @@ const fmtDur = (s: number) => {
   return `${m}:${String(Math.round(s % 60)).padStart(2, '0')}`
 }
 
+/** 位置算成纯函数：首次渲染就要有确定坐标，不能先 visibility:hidden 再等 layout effect。
+ *  虚拟列表在隐藏的第一帧会量到 0 高度，之后不滚动就一直 blank。 */
+function computePos(
+  anchor: HTMLElement | null,
+  placement: 'down' | 'up',
+): { top: number; left: number } | null {
+  if (!anchor) return null
+  const r = anchor.getBoundingClientRect()
+  const width = Math.min(392, window.innerWidth - 40)
+  const maxLeft = window.innerWidth - width - 16
+
+  if (placement === 'up') {
+    const h = Math.min(window.innerHeight * 0.52, 460)
+    return {
+      top: Math.round(Math.max(16, Math.min(r.top - h - 10, window.innerHeight - h - 16))),
+      left: Math.round(Math.max(16, Math.min(r.left, maxLeft))),
+    }
+  }
+  const beside = r.right + 12
+  return {
+    top: Math.round(r.bottom + 10),
+    left: Math.round(beside <= maxLeft ? beside : Math.max(16, Math.min(r.left, maxLeft))),
+  }
+}
+
 /** 导入曲目用真实封面，内置样例用字形块（它们的 cover 是视频帧裁的） */
 function Art({ song }: { song: Song }) {
   if (song.id.startsWith('ne-') && song.cover) {
@@ -38,7 +63,7 @@ export default function SongMenu({
   const setSong = usePlayer((s) => s.setSong)
 
   const [q, setQ] = useState('')
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+  const [pos, setPos] = useState(() => computePos(anchor, placement))
   const listRef = useRef<HTMLDivElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
 
@@ -83,42 +108,29 @@ export default function SongMenu({
    * 面板贴在当前曲目右下方：歌词在左侧，这样展开时基本只压住空白区，
    * 右侧放不下才回退到「下方左对齐」。
    */
-  const place = () => {
-    if (!anchor) return
-    const r = anchor.getBoundingClientRect()
-    const width = Math.min(392, window.innerWidth - 40)
-    const maxLeft = window.innerWidth - width - 16
-
-    if (placement === 'up') {
-      // 底部入口：面板向上弹，左边缘贴住当前曲目按钮
-      const h = Math.min(window.innerHeight * 0.52, 460)
-      setPos({
-        top: Math.round(Math.max(16, Math.min(r.top - h - 10, window.innerHeight - h - 16))),
-        left: Math.round(Math.max(16, Math.min(r.left, maxLeft))),
-      })
-      return
-    }
-
-    const beside = r.right + 12
-    setPos({
-      top: Math.round(r.bottom + 10),
-      left: Math.round(beside <= maxLeft ? beside : Math.max(16, Math.min(r.left, maxLeft))),
-    })
-  }
-
   useLayoutEffect(() => {
+    const place = () => setPos(computePos(anchor, placement))
     place()
     window.addEventListener('resize', place)
     return () => window.removeEventListener('resize', place)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anchor, placement])
 
-  // 打开时把当前项滚进可视区（虚拟列表要用 scrollToIndex，DOM 里可能还没这一行）
+  // 打开时把当前项滚进可视区（虚拟列表要用 scrollToIndex，DOM 里可能还没这一行）。
+  // 位置已在首次 render 就算好，容器高度也是确定的；这里只等一帧让 ResizeObserver 量完。
   useEffect(() => {
     if (activeIndex < 0) return
-    // 等面板定位完成再滚，否则高度还没算出来
-    const id = window.setTimeout(() => vRef.current?.scrollToIndex(activeIndex, { align: 'nearest' }), 30)
-    return () => window.clearTimeout(id)
+    let raf2 = 0
+    const raf1 = requestAnimationFrame(() => {
+      vRef.current?.scrollToIndex(activeIndex, { align: 'nearest' })
+      // 极端情况下（窗口刚创建还没完成布局）再补一次
+      raf2 = requestAnimationFrame(() => {
+        if (!vRef.current?.viewportSize) vRef.current?.scrollToIndex(activeIndex, { align: 'nearest' })
+      })
+    })
+    return () => {
+      cancelAnimationFrame(raf1)
+      cancelAnimationFrame(raf2)
+    }
   }, [activeIndex])
 
   // 点外面 / Esc 收起
@@ -208,7 +220,12 @@ export default function SongMenu({
 
       <div className="menu__list" ref={listRef}>
         {total > 0 && (
-          <Virtualizer ref={vRef} scrollRef={listRef}>
+          <Virtualizer
+            ref={vRef}
+            scrollRef={listRef}
+            itemSize={46}
+            overscan={8}
+          >
             {items.map((it) =>
               it.kind === 'sec' ? (
                 <div className="menu__sec" key={it.key}>

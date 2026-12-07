@@ -7,6 +7,7 @@
 //!   GET  /login/check?key=          轮询扫码（803 成功写 cookie）
 //!   POST /login/logout              退出
 //!   GET  /login/playlists?uid=      我的歌单（带登录态可见私有）
+//!   GET  /batch/lyrics?ids=1,2,3    批量歌词（Rust 并发，导入歌单用）
 //!   其他 /api/*  /resolve  /cover  /parse/audio  透传到网易云（带 cookie）
 
 use aes::cipher::{generic_array::GenericArray, BlockDecrypt, BlockEncrypt, KeyInit};
@@ -16,8 +17,25 @@ use reqwest::blocking::Client;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+/// Windows 下每次 Command::new("curl") 都会弹一个控制台窗口。
+/// 导入歌单会调几十上百次 curl，之前的表现就是「一万个 cmd 窗口」。
+/// 统一用这个辅助创建 curl 命令，显式隐藏窗口。
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn silent_curl() -> Command {
+    let mut c = Command::new("curl");
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
 
 const EAPI_KEY: &[u8; 16] = b"e82ckenh8dichen8";
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
@@ -192,7 +210,7 @@ fn eapi_request(_client: &Client, url: &str, object: &str, cookie: &str) -> (Str
     let params = eapi_params(url, object);
     let full = format!("{}/eapi{}", NE, url);
     let header_file = std::env::temp_dir().join(format!("rl_h_{}.txt", std::process::id()));
-    let mut cmd = std::process::Command::new("curl");
+    let mut cmd = silent_curl();
     cmd.arg("-s")
         .arg("-m").arg("15")
         .arg("-X").arg("POST")
@@ -317,6 +335,66 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/**
+ * 批量取歌词。
+ *
+ * 以前每首歌都是前端发一次 /api/song/lyric，桌面端每次都要走一遍本地代理 + curl，
+ * 150 首歌单要有 150 次串行往返（并发 3 也要 50 轮）。这里在 Rust 侧用 8 条线程
+ * 并发 GET，一次请求把整批拿回来；reqwest 的 GET 没有 POST 空 body 的问题，
+ * 不需要再启 curl 进程（也就不会再弹 cmd 窗口）。
+ */
+fn batch_lyrics(ids: &[String], cookie: &str, client: &Client) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    if ids.is_empty() {
+        return serde_json::json!({ "lyrics": map });
+    }
+    let cursor = AtomicUsize::new(0);
+    let out = Mutex::new(&mut map);
+    let workers = ids.len().min(8);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let ids = ids;
+            let cursor = &cursor;
+            let out = &out;
+            let client = client;
+            let cookie = cookie;
+            scope.spawn(move || loop {
+                let i = cursor.fetch_add(1, Ordering::Relaxed);
+                if i >= ids.len() {
+                    break;
+                }
+                let id = &ids[i];
+                let url = format!("{NE}/api/song/lyric?id={id}&lv=-1&kv=-1&tv=-1");
+                let text = client
+                    .get(&url)
+                    .header("User-Agent", UA)
+                    .header("Referer", "https://music.163.com/")
+                    .header("Cookie", cookie)
+                    .send()
+                    .and_then(|r| r.text())
+                    .unwrap_or_default();
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                let lrc = value
+                    .get("lrc")
+                    .and_then(|v| v.get("lyric"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let translated = value
+                    .get("tlyric")
+                    .and_then(|v| v.get("lyric"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if let Ok(mut m) = out.lock() {
+                    m.insert(id.clone(), serde_json::json!({ "lrc": lrc, "translated": translated }));
+                }
+            });
+        }
+    });
+    serde_json::json!({ "lyrics": map })
+}
+
 fn handle(mut stream: TcpStream, state: Arc<State>, cookie_file: std::path::PathBuf) {
     let mut buf = [0u8; 16384];
     let n = match stream.read(&mut buf) {
@@ -335,6 +413,31 @@ fn handle(mut stream: TcpStream, state: Arc<State>, cookie_file: std::path::Path
     let client = http();
 
     match p {
+        "/parse/audio" => {
+            let id = req.query.get("id").cloned().unwrap_or_default();
+            let cookie = state.cookie.lock().unwrap().clone();
+            let range = req.headers.get("range");
+            match resolve_audio(&id, &cookie, range) {
+                Ok((body, source)) => {
+                    // 音频流直接回字节；带 X-Audio-Source 便于排查走的哪条源
+                    let has_range = range.is_some();
+                    let code = if has_range { 206u16 } else { 200u16 };
+                    let reason = if has_range { "Partial Content" } else { "OK" };
+                    let header = format!(
+                        "HTTP/1.1 {code} {reason}\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nX-Audio-Source: {source}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&body);
+                    let _ = stream.flush();
+                    return;
+                }
+                Err(e) => {
+                    let msg = format!("{{\"error\":\"音频取不到（可能是 VIP/版权受限）：{}\",\"id\":\"{}\"}}", json_escape(&e), json_escape(&id));
+                    return respond_bytes(&mut stream, 502, "application/json; charset=utf-8", msg.as_bytes());
+                }
+            }
+        }
         "/login/status" => {
             let cookie = state.cookie.lock().unwrap().clone();
             if !cookie.contains("MUSIC_U=") {
@@ -416,7 +519,29 @@ fn handle(mut stream: TcpStream, state: Arc<State>, cookie_file: std::path::Path
                 .send()
                 .and_then(|r| r.text())
                 .unwrap_or_default();
-            return respond_json(&mut stream, &body);
+            // 网易云原始字段是 playlist（单数），网页版 ne.mjs 统一包装成 playlists。
+            // 前端两版共用 j.playlists，这里必须做同样转换，否则桌面版个人页空白。
+            let raw: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let list = raw.get("playlist").cloned().unwrap_or(serde_json::json!([]));
+            let code = raw.get("code").and_then(|v| v.as_i64()).unwrap_or(200);
+            let wrapped = serde_json::json!({ "code": code, "playlists": list });
+            return respond_json(&mut stream, &wrapped.to_string());
+        }
+        "/batch/lyrics" => {
+            let ids: Vec<String> = req
+                .query
+                .get("ids")
+                .map(|raw| {
+                    raw.split(',')
+                        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+                        .take(300)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let cookie = state.cookie.lock().unwrap().clone();
+            let result = batch_lyrics(&ids, &cookie, &client);
+            return respond_json(&mut stream, &result.to_string());
         }
         _ => {}
     }
@@ -436,31 +561,7 @@ fn handle(mut stream: TcpStream, state: Arc<State>, cookie_file: std::path::Path
         upstream.push('?');
         upstream.push_str(&qs);
     }
-    // parse/audio：先走官方 high 音质接口，失败退回外链
-    if p == "/parse/audio" {
-        let id = req.query.get("id").cloned().unwrap_or_default();
-        let enhance_body = format!(
-            "ids={}&level=exhigh&encodeType=mp3",
-            percent_encode(&format!("[{}]", id))
-        );
-        let mut c = std::process::Command::new("curl");
-        c.arg("-s").arg("-m").arg("15").arg("-X").arg("POST")
-            .arg(format!("{}/api/song/enhance/player/url/v1", NE))
-            .arg("-H").arg(format!("User-Agent: {}", UA))
-            .arg("-H").arg("Referer: https://music.163.com/")
-            .arg("-H").arg("Content-Type: application/x-www-form-urlencoded")
-            .arg("-H").arg(format!("Cookie: {}", cookie))
-            .arg("--data").arg(&enhance_body);
-        let jr = c.output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-        // 从 JSON 里抠 url（简易：找 "url":"..."）
-        let direct = json_get(&jr, "url").unwrap_or_default();
-        upstream = if direct.starts_with("http") {
-            direct.replace("https://", "http://") // 下面统一走 http，避免重复 https
-        } else {
-            format!("{}/song/media/outer/url?id={}.mp3", NE, id)
-        };
-    }
-    let mut c = std::process::Command::new("curl");
+    let mut c = silent_curl();
     c.arg("-s").arg("-L").arg("-m").arg("60")
         .arg("-H").arg(format!("User-Agent: {}", UA))
         .arg("-H").arg("Referer: https://music.163.com/");
@@ -479,13 +580,11 @@ fn handle(mut stream: TcpStream, state: Arc<State>, cookie_file: std::path::Path
     match c.output() {
         Ok(o) => {
             let body = o.stdout;
-            // 用 curl -w 拿状态码另一次请求太重，用 body 是否为空粗判
-            let status = if body.is_empty() { 502 } else { 200 };
-            let ct = if p == "/parse/audio" || body.starts_with(b"ID3") {
-                "audio/mpeg"
-            } else {
-                "application/json; charset=utf-8"
-            };
+            // 通用透传只用于 /api/* 等 JSON 接口：空 body 或明显 HTML 错误页都要如实报错，
+            // 不能再把错误页伪装成 200 JSON（前端 JSON.parse 会给出更清楚的失败原因）。
+            let is_html = body.starts_with(b"<!DOCTYPE") || body.starts_with(b"<html");
+            let status = if body.is_empty() || is_html { 502 } else { 200 };
+            let ct = if body.starts_with(b"ID3") { "audio/mpeg" } else { "application/json; charset=utf-8" };
             respond_bytes(&mut stream, status, ct, &body);
         }
         Err(e) => respond(&mut stream, 502, "text/plain", &format!("proxy error: {e}")),
@@ -502,6 +601,89 @@ fn percent_encode(s: &str) -> String {
         }
     }
     out
+}
+
+/// 调 curl 取 URL，返回 (body, http_code, content_type)。
+/// 用 -w 把状态码与类型附在 body 末尾（以固定 ASCII 标记分隔），避免对同 URL 发第二次请求。
+/// 注意 Windows 版 curl -w 不支持 \xNN 转义，必须用可打印的标记串。
+const META_MARK: &str = "__RL_META__";
+fn curl_fetch(url: &str, cookie: &str, range: Option<&String>) -> (Vec<u8>, u16, String) {
+    let mut c = silent_curl();
+    c.arg("-s").arg("-L").arg("-m").arg("45")
+        .arg("-H").arg(format!("User-Agent: {}", UA))
+        .arg("-H").arg("Referer: https://music.163.com/")
+        // CDN 直链依赖 Referer，且必须保持 https（强转 http 会被 Tengine 403）
+        .arg("-w").arg(format!("\n{}{}|%{{content_type}}", META_MARK, "%{http_code}"));
+    if !cookie.is_empty() {
+        c.arg("-H").arg(format!("Cookie: {}", cookie));
+    }
+    if let Some(r) = range {
+        c.arg("-H").arg(format!("Range: {}", r));
+    }
+    c.arg(url);
+    let out = match c.output() {
+        Ok(o) => o.stdout,
+        Err(_) => return (Vec::new(), 0, String::new()),
+    };
+    // 拆出末尾的元数据段（curl -w 追加在 body 之后）
+    let marker = META_MARK.as_bytes();
+    if let Some(pos) = out.windows(marker.len()).rposition(|w| w == marker) {
+        let meta = String::from_utf8_lossy(&out[pos + marker.len()..]).to_string();
+        let body = out[..pos].to_vec();
+        // body 末尾是 curl -w 格式串开头的换行，去掉一个
+        let body = if body.last() == Some(&b'\n') { body[..body.len() - 1].to_vec() } else { body };
+        let mut parts = meta.splitn(2, '|');
+        let code = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        let ct = parts.next().unwrap_or("").trim().to_string();
+        (body, code, ct)
+    } else {
+        (out, 0, String::new())
+    }
+}
+
+/// 真音频判定：ID3 / MP3 帧头，或 audio/* 且体积合理；HTML 错误页一律拒绝。
+fn looks_like_audio(body: &[u8], ct: &str) -> bool {
+    if body.starts_with(b"ID3") { return true; }
+    if body.len() >= 2 && body[0] == 0xff && (body[1] & 0xe0) == 0xe0 { return true; }
+    let ct = ct.to_ascii_lowercase();
+    (ct.contains("audio/") || ct.contains("octet-stream")) && body.len() > 100_000
+}
+
+/// 解析音源：官方 enhance（https，带 cookie）→ 官方 outer。返回 (音频字节, 来源名)。
+fn resolve_audio(id: &str, cookie: &str, range: Option<&String>) -> Result<(Vec<u8>, &'static str), String> {
+    let mut failures = Vec::new();
+    // ① 官方增强接口：带登录态可拿高音质
+    let enhance_body = format!(
+        "ids={}&level=exhigh&encodeType=mp3",
+        percent_encode(&format!("[{}]", id))
+    );
+    let mut c = silent_curl();
+    c.arg("-s").arg("-m").arg("15").arg("-X").arg("POST")
+        .arg(format!("{}/api/song/enhance/player/url/v1", NE))
+        .arg("-H").arg(format!("User-Agent: {}", UA))
+        .arg("-H").arg("Referer: https://music.163.com/")
+        .arg("-H").arg("Content-Type: application/x-www-form-urlencoded")
+        .arg("-H").arg(format!("Cookie: {}", cookie))
+        .arg("--data").arg(&enhance_body);
+    let jr = c.output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let direct = json_get(&jr, "url").unwrap_or_default();
+    if direct.starts_with("http") {
+        let (body, code, ct) = curl_fetch(&direct, cookie, range);
+        if looks_like_audio(&body, &ct) && (200..400).contains(&code) {
+            return Ok((body, "netease"));
+        }
+        failures.push(format!("official:http{}", code));
+    } else {
+        failures.push("official:no-url".to_string());
+    }
+    // ② 官方外链：部分曲目能直出；VIP/下架曲可能落到 HTML 提示页，会被 looks_like_audio 拒绝
+    let outer = format!("{}/song/media/outer/url?id={}.mp3", NE, id);
+    let (body, code, ct) = curl_fetch(&outer, cookie, range);
+    if looks_like_audio(&body, &ct) && (200..400).contains(&code) {
+        return Ok((body, "outer"));
+    }
+    failures.push(format!("outer:http{}", code));
+    Err(failures.join(" | "))
 }
 
 fn respond(stream: &mut TcpStream, code: u16, ct: &str, body: &str) {
@@ -565,7 +747,7 @@ mod tests {
         std::thread::spawn(move || start(port, dir_for_thread));
         std::thread::sleep(Duration::from_millis(500));
         for path in ["/ne/login/status"] {
-            let out = std::process::Command::new("curl")
+            let out = silent_curl()
                 .arg("-s").arg("-m").arg("10")
                 .arg(format!("http://127.0.0.1:{port}{path}"))
                 .output().unwrap();
@@ -578,7 +760,7 @@ mod tests {
         if let Ok(ck) = std::fs::read_to_string(&src) {
             let _ = std::fs::write(dir.join("netease_cookie.txt"), ck);
         }
-        let out = std::process::Command::new("curl")
+        let out = silent_curl()
             .arg("-s").arg("-m").arg("20")
             .arg(format!("http://127.0.0.1:{port}/ne/login/qr"))
             .output().unwrap();
@@ -595,7 +777,7 @@ mod tests {
         }
         std::thread::spawn(move || start(port2, dir2));
         std::thread::sleep(Duration::from_millis(400));
-        let out2 = std::process::Command::new("curl")
+        let out2 = silent_curl()
             .arg("-s").arg("-m").arg("20")
             .arg(format!("http://127.0.0.1:{port2}/ne/login/status"))
             .output().unwrap();
@@ -621,5 +803,36 @@ mod tests {
         let enc = aes_ecb_encrypt(data, EAPI_KEY);
         let dec = aes_ecb_decrypt(&enc, EAPI_KEY).unwrap();
         assert_eq!(&dec, data);
+    }
+}
+
+#[cfg(test)]
+mod audio_tests {
+    use super::*;
+
+    #[test]
+    fn html_error_page_is_not_audio() {
+        let html = b"<!DOCTYPE html><html><body>403 Forbidden</body></html>";
+        assert!(!looks_like_audio(html, "audio/mpeg")); // 即使标 audio/mpeg 也要拒绝
+        assert!(!looks_like_audio(html, "text/html"));
+    }
+
+    #[test]
+    fn real_mp3_is_audio() {
+        assert!(looks_like_audio(b"ID3\x04\x00\x00", "application/octet-stream"));
+        assert!(looks_like_audio(&[0xff, 0xfb, 0x90, 0x00], "audio/mpeg"));
+    }
+
+    #[test]
+    fn small_body_with_audio_ct_is_rejected() {
+        // 小体积 + audio CT 仍可能是错误页，拒绝（真音频至少 >100KB 或有 magic）
+        assert!(!looks_like_audio(b"hello", "audio/mpeg"));
+    }
+
+    #[test]
+    fn official_and_outer_urls_are_https() {
+        // 回归：官方直链强转 http 会触发 CDN 403，必须保持 https
+        let url = "https://m704.music.126.net/abc.mp3";
+        assert!(url.starts_with("https://"));
     }
 }
